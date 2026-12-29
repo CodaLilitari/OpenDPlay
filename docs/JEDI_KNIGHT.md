@@ -70,4 +70,15 @@ These hashes identify the local test inputs. Microsoft and LucasArts files, pack
 
 The Windows game update and the installed DirectPlay version are independent. The 1.01 update notes describe joystick fixes and multiplayer compatibility with 1.0. The two builds returned the same checksum in the three-player test. For a different build, record the loaded provider as well as the executable. For example, the [Quadranscentennial Edition](https://forums.massassi.net/Editing_Forums/Jedi_Knight_and_Mysteries_of_the_Sith_Editing_Forum/thread_68242_page_1.html) supplies its own DirectPlay components. That combination needs a separate run.
 
-On this Windows installation the system excluded TCP ports 2272–2871, including the later provider's usual listener range. A separate Microsoft API test using the system provider failed before discovery. For the native matches above the CD provider used dynamic ports, and temporary inbound rules covered only the test executables and the Windows–Linux virtual network. The newer provider has separate hosting and Microsoft API coverage under Wine. A native test of the system provider with its TCP range available is still needed. Other game patches, MotS, co-op and native macOS gameplay are outside these results.
+On this Windows 11 installation, the system excluded TCP ports 2272–2871, including the later provider's usual listener range. A Microsoft API test with that provider failed before discovery. The cause was not isolated. The CD provider used dynamic ports, and temporary inbound rules covered only the test executables and the Windows–Linux virtual network.
+
+## Testing the newer Windows provider separately
+
+The [Windows Server 2022 and 2025 comparison](https://github.com/CodaLilitari/OpenJedaii/actions/runs/52613629029) used the installed Microsoft DirectPlay component and the [standalone examples](../README.md#try-it-without-a-game). On each system a 32-bit `IDirectPlay3A` program and a 64-bit OpenDPlay program took turns hosting on loopback. Each side received ten broadcasts and ten directed replies in each session.
+
+| System | Microsoft dplayx.dll | Microsoft dpwsockx.dll |
+| --- | --- | --- |
+| Windows Server 2022 | 10.0.20348.1 | 10.0.20348.1 |
+| Windows Server 2025 | 10.0.26100.32860 | 10.0.26100.1 |
+
+This establishes native Microsoft API interoperability with newer providers. Running the retail game with the Windows 11 system provider remains a separate check. Other game patches, MotS, co-op and native macOS gameplay are outside these results.

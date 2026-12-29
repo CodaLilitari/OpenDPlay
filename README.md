@@ -21,7 +21,15 @@ With CMake older than 3.20, run `ctest -C Release --output-on-failure` from the 
 
 On a trusted LAN, start `../odp-examples/odp_peer host`. Within 30 seconds, run `../odp-examples/odp_peer 192.168.1.10` on a second machine, substituting the first machine's IPv4 address. For two OpenDPlay processes on one machine, use `127.0.0.1`. Each peer sends a broadcast every second and replies directly to each sender. Both processes should print nonzero counts for both kinds of messages. The guest exits after ten seconds and the host after 45.
 
-The Windows examples also build `dplay_peer.exe`. **This is an independent comparison client** using the system's `IDirectPlay3A` and `IDirectPlayLobby2A` interfaces. With the legacy DirectPlay component available, run it in place of either example on a separate Windows machine. It uses an explicit TCP/IP address. Neither example needs Jedi Knight, a bridge or a relay.
+On Windows, `dplay_peer.exe` is an independent comparison peer. It uses Microsoft's `IDirectPlay3A` and `IDirectPlayLobby2A`. Use a **32-bit build of this peer** with the legacy DirectPlay component available. On the 64-bit Windows systems tested, the provider was in `SysWOW64`. OpenDPlay itself can be 64-bit. A 64-bit CMake build of the examples also builds a 64-bit comparison program, which cannot use that 32-bit provider.
+
+To build just the Microsoft peer with an x86 MinGW toolchain, run this from the repository root.
+
+```sh
+i686-w64-mingw32-gcc -std=c11 -O2 -static examples/directplay.c -lole32 -o ../dplay_peer32.exe
+```
+
+Run the 32-bit program on Windows in place of either `odp_peer` above. Use `host` to host or an explicit IPv4 address to join. Neither example needs Jedi Knight or a gateway.
 
 ## Link it
 
@@ -59,6 +67,7 @@ There is no general COM replacement, DLL installation, lobby launching, IPX, Dir
 - [Session tests](tests/session.c) run separate contexts over loopback, including a wrong password, a full or closed session, concurrent joiners, a late peer talking directly to another guest, departure, rejoin and loss of host.
 - [Frame tests](tests/frames.c) use synthetic byte vectors for discovery, split and combined TCP frames, and the two arrival orders of system and application players. They include a newer host introducing an older peer and IDs with the high bit set.
 - In a [native Windows and Linux game test](docs/JEDI_KNIGHT.md), the original Jedi Knight 1.0 and official 1.01 clients on Windows 11 joined the same Ubuntu host in WSL2. All three games agreed on the final scores after a saber kill. Each Windows version also hosted a Linux guest. The 1.0 test covered leave and rejoin. The 1.01 test covered password-protected team play. Both used the CD's DirectX 5 TCP/IP provider.
+- [Windows Server 2022 and 2025 runs](https://github.com/CodaLilitari/OpenJedaii/actions/runs/52613629029) paired a 32-bit Microsoft peer and a 64-bit OpenDPlay peer over loopback. Each hosted once on each system. Both peers received ten broadcasts and ten directed replies per session.
 - Separate sessions paired a native Linux peer with Microsoft DirectPlay under 32-bit Wine in both hosting directions. Manual game tests require your own software. The automated tests contain no Microsoft binaries, game assets or session captures.
 
 ## Sources and acknowledgments
