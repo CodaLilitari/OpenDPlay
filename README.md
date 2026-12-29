@@ -58,7 +58,8 @@ There is no general COM replacement, DLL installation, lobby launching, IPX, Dir
 
 - [Session tests](tests/session.c) run separate contexts over loopback, including a wrong password, a full or closed session, concurrent joiners, a late peer talking directly to another guest, departure, rejoin and loss of host.
 - [Frame tests](tests/frames.c) use synthetic byte vectors for discovery, split and combined TCP frames, and the two arrival orders of system and application players. They include a newer host introducing an older peer and IDs with the high bit set.
-- Development runs paired the native Linux peer with Microsoft DirectPlay under 32-bit Wine, in both roles. A separate OpenJKDF2 integration was exercised with actual original-CD and officially patched Jedi Knight executables, including three-player games. These manual tests require the user's own software. The automated tests contain no Microsoft binaries, game assets or session captures.
+- In a [native Windows and Linux game test](docs/JEDI_KNIGHT.md), the original Jedi Knight 1.0 and official 1.01 clients on Windows 11 joined the same Ubuntu host in WSL2. All three games agreed on the final scores after a saber kill. Both Windows clients used the DirectX 5 TCP/IP provider from the game CD.
+- Separate sessions paired a native Linux peer with Microsoft DirectPlay under 32-bit Wine in both hosting directions. Manual game tests require your own software. The automated tests contain no Microsoft binaries, game assets or session captures.
 
 ## Sources and acknowledgments
 
