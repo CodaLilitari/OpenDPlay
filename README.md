@@ -1,0 +1,69 @@
+# OpenDPlay
+
+OpenDPlay is a small C11 library for joining and hosting legacy DirectPlay TCP/IP peer sessions. It runs on Linux, macOS and Windows. A native game can use it alongside its existing network options. Original Windows players keep using their own DirectPlay provider.
+
+This is an early implementation of the subset used by **Jedi Knight: Dark Forces II**. The library handles discovery, player IDs, the player roster and the delivery of game datagrams. The application still owns its game protocol, checksums and reliable message handling.
+
+## Try it without a game
+
+Use CMake 3.16 or later and a C11 compiler. These commands use a disposable build directory next to this checkout.
+
+```sh
+cmake -S . -B ../odp-build -DCMAKE_BUILD_TYPE=Release
+cmake --build ../odp-build --config Release
+ctest --test-dir ../odp-build -C Release --output-on-failure
+cmake --install ../odp-build --config Release --prefix "$PWD/../odp-prefix"
+cmake -S examples -B ../odp-examples -DCMAKE_PREFIX_PATH="$PWD/../odp-prefix"
+cmake --build ../odp-examples --config Release
+```
+
+With CMake older than 3.20, run `ctest -C Release --output-on-failure` from the build directory. For MinGW use `-G "MinGW Makefiles"` on both configure commands. Multi-configuration generators place the programs under `Release`.
+
+On a trusted LAN, start `../odp-examples/odp_peer host`. Within 30 seconds, run `../odp-examples/odp_peer 192.168.1.10` on a second machine, substituting the first machine's IPv4 address. For two OpenDPlay processes on one machine, use `127.0.0.1`. Each peer sends a broadcast every second and replies directly to each sender. Both processes should print nonzero counts for both kinds of messages. The guest exits after ten seconds and the host after 45.
+
+The Windows examples also build `dplay_peer.exe`. **This is an independent comparison client** using the system's `IDirectPlay3A` and `IDirectPlayLobby2A` interfaces. With the legacy DirectPlay component available, run it in place of either example on a separate Windows machine. It uses an explicit TCP/IP address. Neither example needs Jedi Knight, a bridge or a relay.
+
+## Link it
+
+```cmake
+find_package(OpenDPlay 0.1 CONFIG REQUIRED)
+target_link_libraries(my_game PRIVATE OpenDPlay::opendplay)
+```
+
+Set `CMAKE_PREFIX_PATH` to the installed prefix or `OpenDPlay_DIR` to the directory containing `OpenDPlayConfig.cmake`. A source build can also use `add_subdirectory` and the same target. The static library has no third-party dependencies. Windows builds link WinSock and Ole32.
+
+See [the public interface](include/opendplay.h) and [the complete native example](examples/peer.c).
+
+- Allocate a context with `odp_create` for each local player. Keep calls for a context on one thread.
+- Host with `odp_host` or poll `odp_find` using a numeric IPv4 address and the application's 16 GUID bytes in Windows memory order. Strings are zero-terminated UTF-16 code units. The host generates the instance GUID.
+- After discovery, pass the selected instance to `odp_join_start`. On success, call `odp_join_poll` until it returns `ODP_OK` or a negative error. `odp_join` is a blocking convenience function for applications that can wait up to five seconds.
+- Read the initial roster with `odp_players`. Drain `odp_poll` until `ODP_IDLE` each frame, even during quiet periods. This services incoming requests and keepalives. There is no worker thread.
+- Send an unreliable datagram with `odp_send`, addressed to a player ID or `ODP_ALL_PLAYERS`. Broadcasts exclude the sender. Player IDs are opaque 32-bit values. Use the roster to map IDs to application slots.
+- Release each context with `odp_close`, including after a failed or cancelled join. Start a fresh context for the next session.
+
+## Compatibility and limits
+
+The first target is a small, trusted IPv4 LAN. OpenDPlay uses UDP 47624 for directed discovery, TCP 2300–2349 for control and UDP 2350–2400 for data. Peers must be able to reach each other in both directions. DirectX 5 can choose other dynamic ports. Only one OpenDPlay host per address space can own the discovery port. Treat session passwords as clear text and use throwaway values.
+
+| Implemented | Scope |
+| --- | --- |
+| Sessions | One application GUID and listing at a given host, session name, four user fields, optional password and capacity checks |
+| Membership | One local player per context, up to 32 players, initial roster, late join, leave, rejoin and loss of host |
+| Traffic | IPv4 TCP management, peer UDP datagrams up to 4096 bytes, directed and broadcast delivery |
+| Providers | DirectX 5 wire version 7 and later DirectPlay wire version 14 in the peer mode tested here |
+
+There is no general COM replacement, DLL installation, lobby launching, IPX, DirectPlay 8, NAT traversal, encryption, groups, guaranteed game-message service or host migration. The library does not translate traffic between unrelated protocols. Multiplayer support in another game depends on that game's session flags, message formats and delivery requirements.
+
+## How this was checked
+
+- [Session tests](tests/session.c) run separate contexts over loopback, including a wrong password, a full or closed session, concurrent joiners, a late peer talking directly to another guest, departure, rejoin and loss of host.
+- [Frame tests](tests/frames.c) use synthetic byte vectors for discovery, split and combined TCP frames, and the two arrival orders of system and application players. They include a newer host introducing an older peer and IDs with the high bit set.
+- Development runs paired the native Linux peer with Microsoft DirectPlay under 32-bit Wine, in both roles. A separate OpenJKDF2 integration was exercised with actual original-CD and officially patched Jedi Knight executables, including three-player games. These manual tests require the user's own software. The automated tests contain no Microsoft binaries, game assets or session captures.
+
+## Sources and acknowledgments
+
+The protocol reference is Microsoft's [MC-DPL4CS specification](https://learn.microsoft.com/en-us/openspecs/windows_protocols/mc-dpl4cs/10eeb2a2-da0e-4ce2-98dc-ba1a87092a68). Observations from the original DirectX 5 and newer Microsoft providers informed the compatibility cases. Related prior work includes [jk-cross-server](https://github.com/CodaLilitari/jk-cross-server/tree/main/directplay) and [mrself-de-struct's OpenJKDF2 multiplayer branch](https://github.com/mrself-de-struct/OpenJKDF2/tree/new-multiplayer). This library has its own game-independent implementation. Game-specific packet conversions belong in the consuming engine.
+
+## License
+
+[Apache License 2.0](LICENSE) **with the [AI Attribution Addendum](LICENSE-ADDENDUM.md)**. Redistributors must preserve the credits in [NOTICE](NOTICE). The CMake install includes all three files under `share/licenses/OpenDPlay` by default. Microsoft and game software remain separate.

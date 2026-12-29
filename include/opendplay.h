@@ -1,0 +1,110 @@
+/* OpenDPlay. See LICENSE, LICENSE-ADDENDUM.md and NOTICE. */
+#ifndef OPENDPLAY_H
+#define OPENDPLAY_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define ODP_MAX_PLAYERS 32
+#define ODP_MAX_DATA 4096
+#define ODP_ALL_PLAYERS 0u
+#define ODP_JOIN_DISABLED 0x20u
+#define ODP_PASSWORD_REQUIRED 0x400u
+
+typedef struct odp_context odp_context;
+
+typedef struct odp_session
+{
+    uint8_t application[16]; /* GUID bytes in Windows memory order */
+    uint8_t instance[16];
+    uint16_t name[96];
+    uint32_t flags;
+    uint32_t max_players;
+    uint32_t num_players;
+    uint32_t user[4];
+} odp_session;
+
+typedef struct odp_player
+{
+    uint32_t id;
+    uint16_t name[32];
+} odp_player;
+
+typedef enum odp_result
+{
+    ODP_PENDING = 1,
+    ODP_OK = 0,
+    ODP_E_ARGUMENT = -1,
+    ODP_E_STATE = -2,
+    ODP_E_IO = -3,
+    ODP_E_TIMEOUT = -4,
+    ODP_E_PASSWORD = -5,
+    ODP_E_FULL = -6,
+    ODP_E_REFUSED = -7,
+    ODP_E_PROTOCOL = -8,
+    ODP_E_NO_PLAYER = -9
+} odp_result;
+
+typedef enum odp_event_kind
+{
+    ODP_IDLE = 0,
+    ODP_DATA,
+    ODP_PLAYER_JOINED,
+    ODP_PLAYER_LEFT,
+    ODP_SESSION_LOST
+} odp_event_kind;
+
+typedef struct odp_event
+{
+    uint32_t player;
+    size_t size;
+    uint8_t data[ODP_MAX_DATA];
+} odp_event;
+
+/* One single-threaded context per local player. No worker thread or shared
+ * state. Close after use or a failed join. All strings are NUL-terminated
+ * UTF-16 in host byte order. Player names and passwords hold up to 31 units. */
+odp_context* odp_create(void);
+void odp_close(odp_context* ctx);
+
+/* Call repeatedly with a numeric IPv4 address and an application GUID.
+ * Returns 1 with a current session, 0 while searching, or a negative error. */
+int odp_find(odp_context* ctx, const char* ipv4, const uint8_t application[16], odp_session* session);
+
+/* Start a join using the instance returned by odp_find on this context.
+ * A NULL or empty password requests a game without a password. If start
+ * returns ODP_OK, call odp_join_poll until it returns ODP_OK with the local
+ * player ID, or a negative error. ODP_PENDING means it needs another poll.
+ * Close the context to cancel. The join deadline is five seconds. */
+int odp_join_start(odp_context* ctx, const uint8_t instance[16],
+                   const uint16_t* password, const uint16_t* name);
+int odp_join_poll(odp_context* ctx, uint32_t* id);
+
+/* Blocking convenience wrapper. Other peers must keep polling. */
+int odp_join(odp_context* ctx, const uint8_t instance[16], const uint16_t* password,
+             const uint16_t* name, uint32_t* id);
+int odp_host(odp_context* ctx, const odp_session* session, const uint16_t* password,
+             const uint16_t* name, uint32_t* id);
+
+/* Update host metadata for subsequent discovery and join requests. */
+int odp_update(odp_context* ctx, const odp_session* session);
+
+/* The count includes the local user, excludes system players, and can exceed
+ * capacity. Pass NULL and zero to count without copying. */
+size_t odp_players(const odp_context* ctx, odp_player* players, size_t capacity);
+
+/* Unreliable peer datagrams. ODP_ALL_PLAYERS excludes the sender. */
+int odp_send(odp_context* ctx, uint32_t to, const void* data, size_t size);
+
+/* Call regularly even when not sending. Drain until ODP_IDLE. The initial
+ * roster is available via odp_players immediately after a successful join. */
+odp_event_kind odp_poll(odp_context* ctx, odp_event* event);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

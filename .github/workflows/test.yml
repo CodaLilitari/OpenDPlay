@@ -1,0 +1,46 @@
+name: Peer session
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  session:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and run a local three-player session
+        env:
+          CC: clang
+          CFLAGS: -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -fno-omit-frame-pointer
+          UBSAN_OPTIONS: halt_on_error=1
+        run: |
+          cmake -S . -B "$RUNNER_TEMP/odp" -DCMAKE_BUILD_TYPE=Debug
+          cmake --build "$RUNNER_TEMP/odp"
+          ctest --test-dir "$RUNNER_TEMP/odp" --output-on-failure
+          cmake --install "$RUNNER_TEMP/odp" --prefix "$RUNNER_TEMP/prefix"
+          cmake -S examples -B "$RUNNER_TEMP/examples" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/prefix"
+          cmake --build "$RUNNER_TEMP/examples"
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test WinSock and build the two example peers
+        shell: bash
+        run: |
+          cmake -G "MinGW Makefiles" -S . -B "$RUNNER_TEMP/odp" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/odp"
+          ctest --test-dir "$RUNNER_TEMP/odp" --output-on-failure
+          cmake --install "$RUNNER_TEMP/odp" --prefix "$RUNNER_TEMP/prefix"
+          cmake -G "MinGW Makefiles" -S examples -B "$RUNNER_TEMP/examples" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/prefix"
+          cmake --build "$RUNNER_TEMP/examples"
