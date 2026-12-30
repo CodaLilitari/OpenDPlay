@@ -16,6 +16,8 @@ For several runs at the same time, give each its own `--arena` number. The profi
 
 A storm with a fault leaves its schedule and complete log in `logs`. `storm.py replay FILE -v` repeats it and `storm.py minimise FILE` shortens it. The seed fixes the schedule, not the timing, so a rare fault may need several attempts.
 
+One known limit shows up now and then as `join-failed code=TIMEOUT` with `frozen` or `crashed` in the doorway. Newcomers are admitted one at a time, and several who freeze or die in the middle of joining can use up the five seconds of the next one.
+
 ## Cases
 
 Shortened schedules of faults which this test found. All of them pass now. This is what they did in version 235d138:

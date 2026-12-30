@@ -631,6 +631,13 @@ class Storm:
                 if code == "FULL" and quiet is not None and start - quiet <= QUIET + 300:
                     self.stats["FULL just after its crash (by design)"] += 1
                     continue
+                # It died without a cable. Its PC delivers its last words when the cable is back, or as long
+                # again later, since TCP doubles its pauses. Until then the host takes it for alive.
+                late = [2 * e - b for b, e in self.cable(p.slot) + self.cut[0]
+                        if e and e <= start and any(b - 300 <= d <= e for d in before)]
+                if code == "FULL" and late and start - max(late) <= QUIET + 300:
+                    self.stats["FULL after late last words (by design)"] += 1
+                    continue
                 # Who was in from shortly before the attempt until its end.
                 counts = [c for t, c in self.host_count if t <= start - 300][-1:] + [
                     c for t, c in self.host_count if start - 300 <= t <= end]
