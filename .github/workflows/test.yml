@@ -50,7 +50,7 @@ jobs:
 
   microsoft-player:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15 # A slow package mirror has taken more than five.
     steps:
       - uses: actions/checkout@v4
         with:
