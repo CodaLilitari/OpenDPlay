@@ -19,7 +19,7 @@ cmake --build ../odp-examples --config Release
 
 With CMake older than 3.20, run `ctest -C Release --output-on-failure` from the build directory. For MinGW use `-G "MinGW Makefiles"` on both configure commands. Multi-configuration generators place the programs under `Release`.
 
-On a trusted LAN, start `../odp-examples/odp_peer host`. Within 30 seconds, run `../odp-examples/odp_peer 192.168.1.10` on a second machine, substituting the first machine's IPv4 address. For two OpenDPlay processes on one machine, use `127.0.0.1`. Each peer sends a broadcast every second and replies directly to each sender. Both processes should print nonzero counts for both kinds of messages. The guest exits after ten seconds and the host after 45.
+On a trusted LAN, start `../odp-examples/odp_peer host`. Within 30 seconds, run `../odp-examples/odp_peer 192.168.1.10` on a second machine, substituting the first machine's IPv4 address. For two OpenDPlay processes on one machine, use `127.0.0.1`. Guests on other machines can join the same session. Each peer sends a broadcast every second and replies directly to each sender. Both processes should print nonzero counts for both kinds of messages. The guest exits after ten seconds and the host after 45.
 
 On Windows, `dplay_peer.exe` is an independent comparison peer. It uses Microsoft's `IDirectPlay3A` and `IDirectPlayLobby2A`. Use a **32-bit build of this peer** with the legacy DirectPlay component available. On the 64-bit Windows systems tested, the provider was in `SysWOW64`. OpenDPlay itself can be 64-bit. A 64-bit CMake build of the examples also builds a 64-bit comparison program, which cannot use that 32-bit provider.
 
@@ -46,6 +46,8 @@ See [the public interface](include/opendplay.h) and [the complete native example
 - Host with `odp_host` or poll `odp_find` using a numeric IPv4 address and the application's 16 GUID bytes in Windows memory order. Strings are zero-terminated UTF-16 code units. The host generates the instance GUID.
 - After discovery, pass the selected instance to `odp_join_start`. On success, call `odp_join_poll` until it returns `ODP_OK` or a negative error. `odp_join` is a blocking convenience function for applications that can wait up to five seconds.
 - Read the initial roster with `odp_players`. Drain `odp_poll` until `ODP_IDLE` each frame, even during quiet periods. This services incoming requests and keepalives. There is no worker thread.
+- A guest can stop polling for a while, for example to load a level. The others admit newcomers without it after two seconds at most, and it meets them when it returns. After a minute of silence it is dropped. A host which stops polling answers nobody until it returns.
+- `ODP_SESSION_LOST` ends the session for this player. The host left, was silent for a minute, or has dropped this player in the meantime.
 - Send an unreliable datagram with `odp_send`, addressed to a player ID or `ODP_ALL_PLAYERS`. Broadcasts exclude the sender. Player IDs are opaque 32-bit values. Use the roster to map IDs to application slots.
 - Release each context with `odp_close`, including after a failed or cancelled join. Start a fresh context for the next session.
 
@@ -56,15 +58,23 @@ The first target is a small, trusted IPv4 LAN. OpenDPlay uses UDP 47624 for dire
 | Implemented | Scope |
 | --- | --- |
 | Sessions | One application GUID and listing at a given host, session name, four user fields, optional password and capacity checks |
-| Membership | One local player per context, up to 32 players, initial roster, late join, leave, rejoin and loss of host |
+| Membership | One local player per context, up to 32 players, initial roster, late join, leave, rejoin, crash and return, and loss of host |
 | Traffic | IPv4 TCP management, peer UDP datagrams up to 4096 bytes, directed and broadcast delivery |
 | Providers | DirectX 5 wire version 7 and later DirectPlay wire version 14 in the peer mode tested here |
+
+A player who disappears without `odp_close` stays listed for up to a minute. It can return from the same address after two quiet seconds, which replaces the old entry, even if the session is full. Before that the host answers that the session is full, because two machines behind one router can look the same. A Microsoft host keeps a dead player for more than a minute. An OpenDPlay player can return to it at once all the same.
+
+A network failure of less than a minute is not the end of the session. Those who joined or left in the meantime are announced again when the connection is back. Only a departure can be missed if the failure was long enough to break connections. The missing player then disappears after a minute.
 
 There is no general COM replacement, DLL installation, lobby launching, IPX, DirectPlay 8, NAT traversal, encryption, groups, guaranteed game-message service or host migration. The library does not translate traffic between unrelated protocols. Multiplayer support in another game depends on that game's session flags, message formats and delivery requirements.
 
 ## How this was checked
 
 - [Session tests](tests/session.c) run separate contexts over loopback, including a wrong password, a full or closed session, concurrent joiners, a late peer talking directly to another guest, departure, rejoin and loss of host.
+- [Recovery tests](tests/recovery.c) end a guest the way a crash does and bring it back on the same port. They admit others past dead, busy and hesitant guests, cut one off while somebody joins, let several join at once and leave during a join, and fill a session up. On Windows they check that a crashed player does not hide what the others send.
+- [Random sessions](tests/random.c) let up to seven peers join, leave, crash, pause and lose their network in any order. Afterwards all who are left must list the same players. A failure prints the seed which repeats it. This runs on simulated time on Linux.
+- [A virtual switch](tests/lan.sh) connects two Linux machines. A guest on the host's own machine uses `127.0.0.1` and one on the other machine does not. Everybody hears everybody.
+- [Short scenes with Microsoft DirectPlay](tests/microsoft/run.ps1) repeat this on Windows Server 2022 and 2025 with a 32-bit `IDirectPlay3A` player on either side. Players crash and return, leave, join past dead, busy and local players or all at once, get back into a full session, hear introductions twice, and are told that they were dropped.
 - [Frame tests](tests/frames.c) use synthetic byte vectors for discovery, split and combined TCP frames, and the two arrival orders of system and application players. They include a newer host introducing an older peer and IDs with the high bit set.
 - In a [native Windows and Linux game test](docs/JEDI_KNIGHT.md), the original Jedi Knight 1.0 and official 1.01 clients on Windows 11 joined the same Ubuntu host in WSL2. All three games agreed on the final scores after a saber kill. Each Windows version also hosted a Linux guest. The 1.0 test covered leave and rejoin. The 1.01 test covered password-protected team play. Both used the CD's DirectX 5 TCP/IP provider.
 - [Windows Server 2022 and 2025 runs](https://github.com/CodaLilitari/OpenJedaii/actions/runs/52613629029) paired a 32-bit Microsoft peer and a 64-bit OpenDPlay peer over loopback. Each hosted once on each system. Both peers received ten broadcasts and ten directed replies per session.

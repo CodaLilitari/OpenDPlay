@@ -2,6 +2,8 @@
 
 These end-to-end tests exercise the [optional OpenJKDF2 provider](https://github.com/shinyquagsire23/OpenJKDF2/pull/586). They check what each game sees, including kills reported by both retail and OpenJKDF2 players. A session appearing in the list only confirms discovery.
 
+OpenDPlay has changed since these runs, mostly in how it handles players who crash, load or lose their network. Those changes were tested with the newer Windows provider and [still need a run with the retail game](handoff.md#what-only-the-retail-game-can-show).
+
 ## Tested combination
 
 - The Linux game ran [OpenJKDF2 4e4e056](https://github.com/CodaLilitari/OpenJedaii/tree/4e4e0566342992f8644677a304f7097848ada2bd) with [OpenDPlay a6d9b40](https://github.com/CodaLilitari/OpenDPlay/tree/a6d9b40cdab8c45ba2beccf1e80729d4f849a537) compiled into its Linux x86-64 binary.
