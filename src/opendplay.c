@@ -19,14 +19,15 @@ enum
 {
     DP_ENUM_REPLY = 1, DP_ENUM = 2, DP_REQUEST_ID = 5, DP_ID_REPLY = 7,
     DP_CREATE = 8, DP_DELETE = 11, DP_JOIN = 19, DP_PING = 22, DP_PONG = 23,
-    DP_REFUSE = 36, DP_ROSTER = 41, DP_FORWARD = 46, DP_ACK = 47
+    DP_DEAD = 24, DP_REFUSE = 36, DP_ROSTER = 41, DP_FORWARD = 46, DP_ACK = 47
 };
 
 enum
 {
     DP_FULL = (int)0x8877014A, DP_BAD_PASSWORD = (int)0x88770154,
     DP_DX5 = 7, DP_DIALECT = 14, DP_PORT = 47624, DP_HEADER = 28, DP_CONTROL_SIZE = 16384,
-    DP_RECORDS = ODP_MAX_PLAYERS * 2, DP_STREAMS = ODP_MAX_PLAYERS + 4
+    DP_RECORDS = ODP_MAX_PLAYERS * 2, DP_STREAMS = ODP_MAX_PLAYERS + 4,
+    DP_QUIET = 2000 // ms. Less than the five seconds a joiner waits for the host.
 };
 
 typedef struct sDpAddress
@@ -44,7 +45,12 @@ typedef struct sDpPlayer
     uint32_t seen, ping;
     uint16_t sourcePort;
     uint32_t reserved;
-    uint64_t waiting;
+    uint64_t waiting; // one bit per record which must acknowledge it first
+    uint64_t unaware; // the same, including those which nobody waits for
+    uint32_t announced;
+    int bRoster, bSilent; // is owed the roster, missed an acknowledgement
+    int repeat; // it may have missed news. 1 until it is heard from, then 2
+    uint32_t repeated;
 } tDpPlayer;
 
 typedef struct sDpStream
@@ -71,6 +77,8 @@ struct odp_context
     struct { odp_event_kind kind; uint32_t id; } pending[ODP_MAX_PLAYERS * 2];
     size_t pendingCount;
     int bQuery, bJoining, bLost;
+    int bQueue; // others ask to be admitted
+    const tDpStream* joining; // from the machine being admitted
     uint16_t name[32];
 };
 
@@ -161,6 +169,7 @@ static int configure(tDpSocket fd, int bStream)
 #endif
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const char*)&one, sizeof(one));
     }
+    else ignore_closed_ports(fd);
     return 1;
 }
 
@@ -228,6 +237,16 @@ static void drop(tDpStream* stream)
     stream->bConnecting = 0;
 }
 
+// TCP control connections are unidirectional. Do not reuse a stream
+// after the other end has closed it (e.g. a new search on the same port).
+static int connected(tDpStream* stream)
+{
+    if (stream->bConnecting) return 1;
+    char byte;
+    int n = (int)recv(stream->fd, &byte, 1, MSG_PEEK);
+    return n < 0 && socket_pending();
+}
+
 static int flush(tDpStream* stream)
 {
     if (stream->bConnecting)
@@ -235,8 +254,9 @@ static int flush(tDpStream* stream)
         struct pollfd event = {stream->fd, POLLOUT, 0};
         int err;
         tDpSockLen len = sizeof(err);
-        if (socket_poll(&event, 1, 0) <= 0) return 1;
+        // WSAPoll says nothing about a failed attempt before Windows 10 2004.
         if (getsockopt(stream->fd, SOL_SOCKET, SO_ERROR, (char*)&err, &len) || err) return 0;
+        if (socket_poll(&event, 1, 0) <= 0) return 1;
         stream->bConnecting = 0;
     }
     if (!stream->used) return 1;
@@ -270,44 +290,6 @@ static void header(odp_context* s, uint8_t* p, int command, size_t size)
     memcpy(p + 20, "play", 4);
     put16(p + 24, command);
     put16(p + 26, DP_DIALECT);
-}
-
-static int control(odp_context* s, tDpAddress to, int command, uint8_t* packet, size_t size)
-{
-    tDpStream* out = NULL;
-    if (!to.ip || !valid_port(to.tcp, to.version)) return 0;
-    for (int i = 0; i < DP_STREAMS; ++i)
-    {
-        tDpStream* it = &s->tx[i];
-        if (it->fd == DP_INVALID_SOCKET) out = it;
-        else if (same_machine(to, it->address))
-        {
-            out = it;
-            break;
-        }
-    }
-    if (!out || size > sizeof(out->data) - out->used) return 0;
-    if (out->fd == DP_INVALID_SOCKET)
-    {
-        struct sockaddr_in addr = socket_address(to.ip, to.tcp);
-        out->fd = socket(AF_INET, SOCK_STREAM, 0);
-        if (out->fd == DP_INVALID_SOCKET) return 0;
-        if (!configure(out->fd, 1)
-            || (connect(out->fd, (struct sockaddr*)&addr, sizeof(addr)) && !socket_pending()))
-        {
-            drop(out);
-            return 0;
-        }
-        out->bConnecting = 1;
-        out->address = to;
-        out->activity = now_ms();
-    }
-    header(s, packet, command, size);
-    memcpy(out->data + out->used, packet, size);
-    out->used += size;
-    if (flush(out)) return 1;
-    drop(out);
-    return 0;
 }
 
 static tDpPlayer* lookup(odp_context* s, uint32_t id)
@@ -352,6 +334,71 @@ static tDpPlayer* machine(odp_context* s, tDpAddress from)
     return NULL;
 }
 
+static int open_stream(tDpStream* out, tDpAddress to)
+{
+    struct sockaddr_in addr = socket_address(to.ip, to.tcp);
+    out->fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (out->fd == DP_INVALID_SOCKET) return 0;
+    if (!configure(out->fd, 1)
+        || (connect(out->fd, (struct sockaddr*)&addr, sizeof(addr)) && !socket_pending()))
+    {
+        drop(out);
+        return 0;
+    }
+    out->bConnecting = 1;
+    out->address = to;
+    out->activity = now_ms();
+    return 1;
+}
+
+// News can get lost with a stream. If the machine is only cut off for a while,
+// introduce_again sees to it once it is back. DX5 machines may well close a
+// stream after each message. For them only count what has not been sent.
+static void broken(odp_context* s, tDpAddress to, int bUnsent)
+{
+    tDpPlayer* peer = machine(s, to);
+    if (peer && (bUnsent || peer->address.version == DP_DIALECT)) peer->repeat = 1;
+}
+
+static int control(odp_context* s, tDpAddress to, int command, uint8_t* packet, size_t size)
+{
+    tDpStream* out = NULL;
+    if (!to.ip || !valid_port(to.tcp, to.version)) return 0;
+    for (int i = 0; i < DP_STREAMS; ++i)
+    {
+        tDpStream* it = &s->tx[i];
+        if (it->fd == DP_INVALID_SOCKET) out = it;
+        else if (same_machine(to, it->address))
+        {
+            if (!connected(it))
+            {
+                broken(s, to, it->used != 0);
+                drop(it);
+            }
+            out = it;
+            break;
+        }
+    }
+    if (out && size <= sizeof(out->data) - out->used
+        && (out->fd != DP_INVALID_SOCKET || open_stream(out, to)))
+    {
+        header(s, packet, command, size);
+        memcpy(out->data + out->used, packet, size);
+        out->used += size;
+        if (flush(out)) return 1;
+        drop(out);
+    }
+    broken(s, to, 1);
+    return 0;
+}
+
+static void heard(tDpPlayer* peer)
+{
+    peer->seen = now_ms();
+    peer->bSilent = 0;
+    if (peer->repeat) peer->repeat = 2;
+}
+
 static void queue_event(odp_context* s, odp_event_kind kind, uint32_t id)
 {
     if (s->pendingCount == ODP_MAX_PLAYERS * 2) return;
@@ -382,6 +429,12 @@ static void remove_player(odp_context* s, uint32_t id)
         if (!is_machine(p))
             queue_event(s, ODP_PLAYER_LEFT, p->player.id);
         memset(p, 0, sizeof(*p));
+        // It can no longer acknowledge anybody, and the slot may be reused.
+        for (int j = 0; j < DP_RECORDS; ++j)
+        {
+            s->players[j].waiting &= ~(UINT64_C(1) << i);
+            s->players[j].unaware &= ~(UINT64_C(1) << i);
+        }
     }
 }
 
@@ -397,14 +450,14 @@ static uint32_t next_id(odp_context* s)
 
 // DPSESSIONDESC2 (80 bytes) followed by the UTF-16 session name. Offsets
 // in DirectPlay messages are relative to the 'play' signature at byte 20.
-static void description(odp_context* s, uint8_t* p)
+static void description(odp_context* s, uint8_t* p, int players)
 {
     put32(p, 80);
     put32(p + 4, s->session.flags);
     memcpy(p + 8, s->session.instance, 16);
     memcpy(p + 24, s->session.application, 16);
     put32(p + 40, s->session.max_players);
-    put32(p + 44, num_players(s));
+    put32(p + 44, players);
     put32(p + 56, s->sessionId);
     for (int i = 0; i < 4; i++)
         put32(p + 64 + i * 4, s->session.user[i]);
@@ -413,7 +466,12 @@ static void description(odp_context* s, uint8_t* p)
 static void advertise(odp_context* s, tDpAddress to)
 {
     uint8_t data[112 + sizeof(s->session.name)] = {0};
-    description(s, data + 28);
+    int players = num_players(s);
+    // Someone who crashed gets their own place back, even in a full game.
+    const tDpPlayer* peer = machine(s, to);
+    for (int i = 0; peer && now_ms() - peer->seen > DP_QUIET && i < DP_RECORDS; ++i)
+        if (s->players[i].owner == peer->owner && !is_machine(&s->players[i])) --players;
+    description(s, data + 28, players);
     put32(data + 108, 92);
     size_t len = write_string(data + 112, s->session.name, 96);
     control(s, to, DP_ENUM_REPLY, data, 112 + len);
@@ -445,6 +503,9 @@ static void read_session(odp_context* s, tDpAddress from, const uint8_t* data, s
 
 static void write_provider(uint8_t* p, tDpAddress a)
 {
+    // A player on the host's own machine may have joined through 127.0.0.1.
+    // Nobody else can use that. A zero IP stands for the sender's address.
+    if (ntohl(a.ip) >> 24 == 127) a.ip = 0;
     write_address(p, a.ip, a.tcp);
     write_address(p + 16, a.ip, a.udp);
 }
@@ -504,7 +565,12 @@ static int read_player(tDpPlayer* player, const uint8_t* data, size_t size, tDpA
     if (shortSize && read_string(p + 48, shortSize, player->player.name, 32) != shortSize)
         return 0;
     const uint8_t* provider = p + 48 + shortSize + longSize;
-    if (bForward) memcpy(&from.ip, provider + 4, 4);
+    if (bForward)
+    {
+        uint32_t ip;
+        memcpy(&ip, provider + 4, 4);
+        if (ip) from.ip = ip;
+    }
     uint32_t version = bForward ? get32(p + 40) : from.version;
     if (version != DP_DIALECT && version != DP_DX5) return 0;
     player->address.version = version;
@@ -520,7 +586,7 @@ static void send_roster(odp_context* s, tDpPlayer* joiner)
     uint8_t data[DP_CONTROL_SIZE] = {0};
     put32(data + 44, 36);
     put32(data + 48, 116);
-    description(s, data + 56);
+    description(s, data + 56, num_players(s));
     size_t pos = 136 + write_string(data + 136, s->session.name, 96);
     put32(data + 36, pos - 20);
     uint32_t count = 0;
@@ -559,7 +625,8 @@ static int read_roster(odp_context* s, const uint8_t* data, size_t size)
     if (!count || count > DP_RECORDS || offset < 116 || offset > size - 20) return 0;
     size_t pos = 20 + offset;
     tDpPlayer records[DP_RECORDS] = {0};
-    uint32_t host = 0, self = 0, users = 0;
+    uint32_t host = 0, users = 0;
+    const tDpPlayer* self = NULL;
     for (uint32_t i = 0; i < count; ++i)
     {
         if (size - pos < 20 || get32(data + pos) != 16) return 0;
@@ -599,7 +666,7 @@ static int read_roster(odp_context* s, const uint8_t* data, size_t size)
         if ((flags & 1) && !read_provider(&p->address, data + pos, ip ? ip : s->host.ip)) return 0;
         pos += 32;
         p->seen = p->ping = now_ms();
-        if (p->player.id == s->systemId && (flags & 1)) self++;
+        if (p->player.id == s->systemId && (flags & 1)) self = p;
         if (!(flags & 1)) users++;
         if (flags & 2)
         {
@@ -616,9 +683,63 @@ static int read_roster(odp_context* s, const uint8_t* data, size_t size)
         // Users cannot redirect traffic away from the owning machine.
         records[i].address = records[j].address;
     }
+    // Another machine at our own address is the one which crashed there before.
+    // Not every host knows that. It would answer our pings with our own voice.
+    for (uint32_t i = 0; i < count; ++i)
+        if (records[i].owner != s->systemId && same_machine(records[i].address, self->address))
+            memset(&records[i], 0, sizeof(records[i]));
     memcpy(s->players, records, sizeof(records));
     s->hostId = host;
     return 1;
+}
+
+// The host passes on that someone is gone. A machine which says goodbye itself
+// may not reach everybody, e.g. a guest which is still joining or cut off for a
+// moment. It is not known how a DX5 guest takes the same news twice.
+static void relay_delete(odp_context* s, uint32_t owner, uint32_t id, int bGoodbye)
+{
+    for (int i = 0; i < DP_RECORDS; ++i)
+    {
+        const tDpPlayer* p = &s->players[i];
+        uint8_t packet[48] = {0};
+        if (!is_remote(s, p) || p->owner == owner || !p->address.udp || p->waiting
+            || (bGoodbye && p->address.version == DP_DX5)) continue;
+        put32(packet + 32, id);
+        control(s, p->address, DP_DELETE, packet, sizeof(packet));
+    }
+}
+
+// The host speaks for a machine which went away without telling anyone.
+static void expel(odp_context* s, uint32_t owner)
+{
+    const tDpPlayer* leaving = lookup(s, owner);
+    if (leaving && leaving->address.udp)
+    {
+        // Players first, then their system player, as in odp_close.
+        for (int i = 0; i < DP_RECORDS; ++i)
+        {
+            const tDpPlayer* p = &s->players[i];
+            if (p->owner == owner && !is_machine(p)) relay_delete(s, owner, p->player.id, 0);
+        }
+        relay_delete(s, owner, owner, 0);
+    }
+    remove_player(s, owner);
+}
+
+// [MC-DPL4CS] 2.2.55. Someone takes part who does not belong to this game, or
+// not any more. It has been cut off for too long, or took too long to join.
+static void dismiss(odp_context* s, tDpAddress to)
+{
+    uint8_t packet[DP_HEADER] = {0};
+    // It is not known what a DX5 guest makes of it.
+    if (s->bHost && to.version == DP_DIALECT) control(s, to, DP_DEAD, packet, sizeof(packet));
+}
+
+static int has_player(odp_context* s, uint32_t owner)
+{
+    for (int i = 0; i < DP_RECORDS; ++i)
+        if (s->players[i].owner == owner && !is_machine(&s->players[i])) return 1;
+    return 0;
 }
 
 static int copy_name(uint16_t out[32], const uint16_t* in)
@@ -642,6 +763,15 @@ static void reply_id(odp_context* s, tDpAddress from, uint32_t flags)
     uint8_t reply[68] = {0};
     tDpPlayer* peer = machine(s, from);
     uint32_t id = 0;
+    // Only one process at a time can own this address. Its previous owner
+    // crashed or gave up, unless it is still talking to us (e.g. two machines
+    // behind one NAT). Do not make a returning player wait for the timeout.
+    if (flags == 9 && peer && peer->address.udp
+        && (!has_player(s, peer->owner) || now_ms() - peer->seen > DP_QUIET))
+    {
+        expel(s, peer->owner);
+        peer = NULL;
+    }
     if (!(s->session.flags & 0x21) && (unsigned)num_players(s) < s->session.max_players)
     {
         if (flags == 9 && !peer)
@@ -655,14 +785,31 @@ static void reply_id(odp_context* s, tDpAddress from, uint32_t flags)
                 peer->seen = peer->ping = now_ms();
             }
         }
+        else if (flags == 9 && !peer->address.udp)
+        {
+            // Asked again before joining, e.g. while we were busy ourselves.
+            id = peer->owner;
+            peer->seen = now_ms();
+        }
         else if (flags == 8 && peer && peer->address.udp && !peer->waiting)
         {
-            id = peer->reserved = next_id(s);
+            if (!peer->reserved) peer->reserved = next_id(s);
+            id = peer->reserved;
         }
     }
     put32(reply + 28, id);
     if (!id) put32(reply + 64, DP_FULL);
     control(s, from, DP_ID_REPLY, reply, sizeof(reply));
+}
+
+static void introduce_again(odp_context* s, const tDpPlayer* to)
+{
+    for (int i = 0; i < DP_RECORDS; ++i)
+        if (s->players[i].unaware >> (to - s->players) & 1)
+            announce(s, to->address, DP_FORWARD, &s->players[i]);
+    // Guests introduce their own player. The host has it or gave us up.
+    if (!s->bHost && to->owner != s->hostId)
+        announce(s, to->address, DP_CREATE, lookup(s, s->playerId));
 }
 
 static void accept_join(odp_context* s, tDpPlayer* peer, const uint8_t* data, size_t size)
@@ -700,6 +847,8 @@ static void accept_join(odp_context* s, tDpPlayer* peer, const uint8_t* data, si
         return;
     }
     *peer = joining;
+    peer->bRoster = 1;
+    peer->announced = now_ms();
     // Existing machines must learn the new address before the new machine
     // can send its CREATEPLAYER. They acknowledge the forwarded system ID.
     for (int i = 0; i < DP_RECORDS; ++i)
@@ -710,14 +859,19 @@ static void accept_join(odp_context* s, tDpPlayer* peer, const uint8_t* data, si
         {
             // A DX5 peer on either side needs CREATE, without an ACK.
             announce(s, p->address, DP_CREATE, peer);
+            continue;
         }
-        else
-        {
+        peer->unaware |= UINT64_C(1) << i;
+        if (announce(s, p->address, DP_FORWARD, peer) && !p->bSilent)
             peer->waiting |= UINT64_C(1) << i;
-            announce(s, p->address, DP_FORWARD, peer);
-        }
     }
-    if (!peer->waiting) send_roster(s, peer);
+}
+
+static void acknowledge(odp_context* s, uint32_t id)
+{
+    uint8_t ack[32] = {0};
+    put32(ack + 28, id);
+    control(s, s->host, DP_ACK, ack, sizeof(ack));
 }
 
 static void forward_join(odp_context* s, const uint8_t* data, size_t size)
@@ -731,15 +885,16 @@ static void forward_join(odp_context* s, const uint8_t* data, size_t size)
     }
     else
     {
-        if (machine(s, joining.address)) return;
+        // The newcomer owns this address now. An older record belongs to a
+        // process which is gone, or to a join which the host gave up on.
+        tDpPlayer* stale = machine(s, joining.address);
+        if (stale && stale->owner == s->hostId) return;
+        if (stale) remove_player(s, stale->owner);
         peer = lookup(s, 0);
         if (!peer) return;
         *peer = joining;
     }
-    if (get16(data + 24) == DP_CREATE) return;
-    uint8_t ack[32] = {0};
-    put32(ack + 28, joining.owner);
-    control(s, s->host, DP_ACK, ack, sizeof(ack));
+    if (get16(data + 24) != DP_CREATE) acknowledge(s, joining.owner);
 }
 
 static void accept_player(odp_context* s, tDpPlayer* peer, const uint8_t* data, size_t size)
@@ -747,9 +902,10 @@ static void accept_player(odp_context* s, tDpPlayer* peer, const uint8_t* data, 
     tDpPlayer user = {0};
     if (!peer || !peer->address.udp || peer->waiting
         || !read_player(&user, data, size, peer->address, 0) || is_machine(&user)
-        || user.owner != peer->owner || lookup(s, user.player.id)
-        || (s->bHost && user.player.id != peer->reserved)
-        || (unsigned)num_players(s) >= s->session.max_players) return;
+        || user.owner != peer->owner || lookup(s, user.player.id)) return;
+    // The host decides who fits in. A guest may still count someone who left.
+    unsigned limit = s->bHost ? s->session.max_players : ODP_MAX_PLAYERS;
+    if ((s->bHost && user.player.id != peer->reserved) || (unsigned)num_players(s) >= limit) return;
     tDpPlayer* slot = lookup(s, 0);
     if (!slot) return;
     user.address = peer->address;
@@ -769,13 +925,15 @@ static void request_id(odp_context* s, uint32_t flags)
 static void receive_id(odp_context* s, const uint8_t* data, size_t size)
 {
     uint32_t id = get32(data + 28);
+    // Not an answer to us. An earlier attempt from this port asked as well.
+    if (s->systemId && !s->hostId) return;
     if (size == 68 && get32(data + 64))
     {
         s->error = reply_status(get32(data + 64));
         return;
     }
     tDpPlayer* p = lookup(s, 0);
-    if (!id || !p || lookup(s, id) || (s->systemId && !s->hostId))
+    if (!id || !p || lookup(s, id))
     {
         s->error = ODP_E_PROTOCOL;
         return;
@@ -794,7 +952,9 @@ static void receive_id(odp_context* s, const uint8_t* data, size_t size)
     for (int i = 0; i < DP_RECORDS; ++i)
     {
         tDpPlayer* peer = &s->players[i];
-        if (is_remote(s, peer) && !announce(s, peer->address, DP_CREATE, p))
+        if (!is_remote(s, peer)) continue;
+        // Another guest may just have crashed. Only the host is essential.
+        if (!announce(s, peer->address, DP_CREATE, p) && peer->owner == s->hostId)
         {
             s->error = ODP_E_IO;
             return;
@@ -816,14 +976,14 @@ static int frame_header(tDpAddress* from, const uint8_t* data, size_t size)
 
 static void receive_control(odp_context* s, tDpAddress from, const uint8_t* data, size_t size, int command)
 {
-    if (!s->bJoined)
+    if (!s->bJoined && !s->bJoining)
     {
-        if (!s->bJoining)
-        {
-            if (s->bQuery && command == DP_ENUM_REPLY) read_session(s, from, data, size);
-            return;
-        }
-        if (!same_machine(s->host, from) || s->error) return;
+        if (s->bQuery && command == DP_ENUM_REPLY) read_session(s, from, data, size);
+        return;
+    }
+    if (s->error) return;
+    if (s->bJoining && same_machine(s->host, from))
+    {
         if (command == DP_REFUSE && size == 32)
             s->error = reply_status(get32(data + 28));
         else if (command == DP_ID_REPLY && (size == 68 || (from.version == DP_DX5 && size == 64)))
@@ -833,24 +993,36 @@ static void receive_control(odp_context* s, tDpAddress from, const uint8_t* data
             if (read_roster(s, data, size)) request_id(s, 8);
             else s->error = ODP_E_PROTOCOL;
         }
-        return;
+        // A Microsoft host introduces us to a player who crashed here before
+        // and keeps us waiting for the answer. It would take 90 seconds.
+        else if (command == DP_FORWARD && size >= 128 && get32(data + 32) == s->systemId)
+            acknowledge(s, s->systemId);
     }
+    // From the roster on we take part, even before our own player exists. A
+    // Microsoft host introduces the next machine right away. That one is kept
+    // waiting until we acknowledge it.
     tDpPlayer* peer = machine(s, from);
     if (s->bHost && command == DP_REQUEST_ID && size == 32)
     {
         reply_id(s, from, get32(data + 28));
         return;
     }
-    if (!peer) return;
-    peer->seen = now_ms();
+    if (!peer)
+    {
+        if (command == DP_CREATE || command == DP_PING) dismiss(s, from);
+        return;
+    }
+    heard(peer);
     if (s->bHost && command == DP_JOIN)
         accept_join(s, peer, data, size);
     else if (s->bHost && command == DP_ACK && size == 32)
     {
         tDpPlayer* joining = lookup(s, get32(data + 28));
-        if (!joining || !joining->waiting) return;
-        joining->waiting &= ~(UINT64_C(1) << (peer - s->players));
-        if (!joining->waiting) send_roster(s, joining);
+        if (joining)
+        {
+            joining->waiting &= ~(UINT64_C(1) << (peer - s->players));
+            joining->unaware &= ~(UINT64_C(1) << (peer - s->players));
+        }
     }
     else if (!s->bHost && peer->owner == s->hostId && (command == DP_FORWARD
         || (command == DP_CREATE && size >= 128 && (get32(data + 52) & 1))))
@@ -862,8 +1034,13 @@ static void receive_control(odp_context* s, tDpAddress from, const uint8_t* data
         uint32_t id = get32(data + 32);
         tDpPlayer* p = id ? lookup(s, id) : NULL;
         if (p && (p->owner == peer->owner || peer->owner == s->hostId))
+        {
+            if (s->bHost) relay_delete(s, p->owner, id, 1);
             remove_player(s, id);
+        }
     }
+    else if (command == DP_DEAD && peer->owner == s->hostId)
+        remove_player(s, s->hostId);
     else if (command == DP_PING && size == 36)
     {
         uint8_t reply[36] = {0};
@@ -884,7 +1061,7 @@ static void accept_streams(odp_context* s)
         tDpSocket fd = accept(s->listener, (struct sockaddr*)&addr, &len);
         if (fd == DP_INVALID_SOCKET) break;
         ++count;
-        if ((!s->bHost && !s->bJoined && addr.sin_addr.s_addr != s->host.ip)
+        if ((!s->bHost && !s->bJoined && !s->bJoining && addr.sin_addr.s_addr != s->host.ip)
             || !configure(fd, 1))
         {
             socket_close(fd);
@@ -896,6 +1073,8 @@ static void accept_streams(odp_context* s)
         in->activity = now_ms();
     }
 }
+
+static int read_stream(odp_context* s, tDpStream* in);
 
 // TCP reads may split a header or contain several complete frames.
 static int parse_stream(odp_context* s, tDpStream* in)
@@ -910,20 +1089,37 @@ static int parse_stream(odp_context* s, tDpStream* in)
         tDpAddress from = in->address;
         int command = frame_header(&from, data, size);
         if (!command || (in->address.tcp && in->address.tcp != from.tcp)) return 0;
+        for (int i = 0; !in->address.tcp && i < DP_STREAMS; ++i)
+        {
+            // Its previous stream broke while we were busy. Older news first.
+            tDpStream* previous = &s->rx[i];
+            if (previous->fd != DP_INVALID_SOCKET && same_machine(previous->address, from)
+                && !read_stream(s, previous)) drop(previous);
+        }
         in->address.tcp = from.tcp;
         // A join publishes the new machine to every existing participant
         // and sends a roster back. Finish the first player's creation
         // before admitting another machine, so the roster and the last
-        // available slot agree for simultaneous joiners.
+        // available slot agree for simultaneous joiners. The machine being
+        // admitted can still start over.
         if (s->bHost && s->joiningId && command == DP_REQUEST_ID
-            && size == 32 && get32(data + 28) == 9)
+            && size == 32 && get32(data + 28) == 9
+            && machine(s, from) != lookup(s, s->joiningId))
+        {
+            s->bQueue = 1;
             break;
-        // DX5 does not wait for a forward acknowledgement. The player's
-        // CREATE can arrive on this stream before the host has introduced
-        // its machine on a different stream. Leave it buffered until then.
-        if (command == DP_CREATE && s->bJoined && !s->bHost && !machine(s, from))
+        }
+        // Another guest's stream can be ahead of the host's, which brings us
+        // the roster and introduces its machine. Leave a player's CREATE
+        // buffered until then. Its address alone does not tell, since the
+        // host may have yet to say that the previous owner is gone.
+        if (!s->bHost && (s->bJoined || s->bJoining) && !same_machine(s->host, from)
+            && (!s->hostId || (command == DP_CREATE && size >= 128
+                && !(get32(data + 52) & 1) && !lookup(s, get32(data + 80)))))
             break;
         receive_control(s, from, data, size, command);
+        if (command == DP_REQUEST_ID && s->joiningId
+            && machine(s, from) == lookup(s, s->joiningId)) s->joining = in;
         pos += size;
     }
     in->used -= pos;
@@ -951,16 +1147,29 @@ static void discover(odp_context* s)
 {
     for (int i = 0; i < 8; ++i)
     {
-        uint8_t data[53];
+        uint8_t data[1024];
         struct sockaddr_in addr;
         tDpSockLen len = sizeof(addr);
         int n = (int)recvfrom(s->discovery, (char*)data, sizeof(data), 0, (struct sockaddr*)&addr, &len);
-        if (n < 0) break;
+        if (n < 0 && socket_pending()) break;
         tDpAddress from = {addr.sin_addr.s_addr, 0, 0, 0};
-        if (n == 52 && frame_header(&from, data, n) == DP_ENUM
+        // A search may carry a password. Answer anyway. The listing says
+        // that the game needs one and accept_join checks it.
+        if (n >= 52 && frame_header(&from, data, n) == DP_ENUM
             && !memcmp(data + 28, s->session.application, 16))
             advertise(s, from);
     }
+}
+
+// A dead machine never acknowledges a newcomer, and one which is loading a
+// level not for a while. Do not wait long for those who have been silent.
+static int awaited(odp_context* s, const tDpPlayer* newcomer)
+{
+    uint32_t now = now_ms(), since = now - newcomer->announced;
+    for (int i = 0; since <= DP_QUIET && i < DP_RECORDS; ++i)
+        if (newcomer->waiting >> i & 1
+            && (since <= DP_QUIET / 4 || now - s->players[i].seen <= DP_QUIET)) return 1;
+    return 0;
 }
 
 static void send_ping(odp_context* s, const tDpPlayer* peer, uint32_t id, uint32_t tick, int command)
@@ -973,28 +1182,32 @@ static void send_ping(odp_context* s, const tDpPlayer* peer, uint32_t id, uint32
     sendto(s->datagram, (const char*)data, sizeof(data), 0, (struct sockaddr*)&addr, sizeof(addr));
 }
 
-// TCP control connections are unidirectional. Do not reuse a stream
-// after the other end has closed it (e.g. a new search on the same port).
-static int connected(tDpStream* stream)
-{
-    if (stream->bConnecting) return 1;
-    char byte;
-    int n = (int)recv(stream->fd, &byte, 1, MSG_PEEK);
-    return n < 0 && socket_pending();
-}
-
 static void pump(odp_context* s)
 {
     if (s->bHost) discover(s);
     accept_streams(s);
+    s->bQueue = 0;
     for (int i = 0; i < DP_STREAMS; ++i)
     {
         tDpStream* in = &s->rx[i];
         tDpStream* out = &s->tx[i];
         if (in->fd != DP_INVALID_SOCKET && (!read_stream(s, in)
-            || (now_ms() - in->activity > 10000 && !machine(s, in->address)))) drop(in);
-        if (out->fd != DP_INVALID_SOCKET && (!connected(out) || !flush(out)
-            || (now_ms() - out->activity > 10000 && !machine(s, out->address)))) drop(out);
+            || (now_ms() - in->activity > 10000 && !machine(s, in->address))))
+        {
+            drop(in);
+            // The machine being admitted crashed or gave up. DX5 machines are
+            // left to the timeout. They may use another stream each time.
+            const tDpPlayer* peer = in == s->joining ? machine(s, in->address) : NULL;
+            if (peer && peer->owner == s->joiningId && peer->address.version == DP_DIALECT)
+                expel(s, peer->owner);
+        }
+        if (out->fd == DP_INVALID_SOCKET) continue;
+        if (!connected(out) || !flush(out))
+        {
+            broken(s, out->address, out->used != 0);
+            drop(out);
+        }
+        else if (now_ms() - out->activity > 10000 && !machine(s, out->address)) drop(out);
     }
     if (!s->bJoined) return;
     uint32_t now = now_ms();
@@ -1002,14 +1215,38 @@ static void pump(odp_context* s)
     {
         tDpPlayer* p = &s->players[i];
         if (!is_remote(s, p)) continue;
+        if (p->bRoster && !awaited(s, p))
+        {
+            // A machine which was busy finds the introduction on its stream
+            // when it returns. Do not wait for it again until it does.
+            for (int j = 0; j < DP_RECORDS; ++j)
+                if (p->waiting >> j & 1) s->players[j].bSilent = 1;
+            p->waiting = 0;
+            p->bRoster = 0;
+            p->seen = now;
+            send_roster(s, p);
+        }
         if (p->waiting || !p->address.udp || s->joiningId == p->owner)
         {
-            if (now - p->seen > 5000) remove_player(s, p->owner);
+            // Give up on it sooner when others are waiting for their turn. Once
+            // it knows the identifier of its player it takes itself for joined.
+            if (!p->waiting && now - p->seen > (s->bQueue && !p->reserved ? DP_QUIET : 5000))
+                expel(s, p->owner);
             continue;
+        }
+        if (p->repeat == 2 && now - p->repeated > 1000)
+        {
+            p->repeat = 0;
+            p->repeated = now;
+            introduce_again(s, p);
         }
         if (!(s->session.flags & 0x40)) continue;
         if (now - p->seen > 60000)
-            remove_player(s, p->owner);
+        {
+            // Microsoft's provider lets only the host watch the others.
+            if (s->bHost) expel(s, p->owner);
+            else remove_player(s, p->owner);
+        }
         else if (now - p->ping >= 5000)
         {
             p->ping = now;
@@ -1045,7 +1282,8 @@ int odp_find(odp_context* s, const char* ipv4, const uint8_t application[16], od
         header(s, data, DP_ENUM, sizeof(data));
         memcpy(data + 28, application, 16);
         put32(data + 48, 0x42);
-        if (send_datagram(s, dest, data, sizeof(data))) return ODP_E_IO;
+        // Without a route to this address there is nobody to find, for now.
+        send_datagram(s, dest, data, sizeof(data));
         s->queryTime = now;
         s->bQuery = 1;
     }
@@ -1062,8 +1300,8 @@ int odp_join_start(odp_context* s, const uint8_t instance[16],
     if (!s->bFound || s->bJoined || s->bJoining || s->bHost
         || memcmp(instance, s->session.instance, 16)) return ODP_E_STATE;
     if (!copy_name(s->name, name) || !copy_name(s->password, password)) return ODP_E_ARGUMENT;
-    if (s->session.num_players >= s->session.max_players || (s->session.flags & 0x21))
-        return ODP_E_FULL;
+    // The host decides whether there is room. The listing may be out of date.
+    if (s->session.flags & 0x21) return ODP_E_FULL;
 
     s->bJoining = 1;
     s->joinTime = now_ms();
@@ -1077,8 +1315,11 @@ int odp_join_poll(odp_context* s, uint32_t* id)
     if (!s->bJoining) return ODP_E_STATE;
     if (now_ms() - s->joinTime >= 5000 && !s->error) s->error = ODP_E_TIMEOUT;
     if (!s->error) pump(s);
+    if (s->bLost && !s->error) s->error = ODP_E_TIMEOUT; // the host left meanwhile
     if (s->error) return s->error;
     if (!s->bJoined) return ODP_PENDING;
+    // Whoever came or went during the join is in odp_players already, or not.
+    s->pendingCount = 0;
     *id = s->playerId;
     return ODP_OK;
 }
@@ -1210,15 +1451,17 @@ odp_event_kind odp_poll(odp_context* s, odp_event* event)
         struct sockaddr_in addr;
         tDpSockLen len = sizeof(addr);
         int n = (int)recvfrom(s->datagram, (char*)data, sizeof(data), 0, (struct sockaddr*)&addr, &len);
-        if (n < 0) break;
+        // An error belongs to one datagram. The next one may be fine.
+        if (n < 0 && socket_pending()) break;
         if (n <= 8 || n > 8 + ODP_MAX_DATA) continue;
         tDpAddress from = {addr.sin_addr.s_addr, 0, ntohs(addr.sin_port), 0};
         int command = n == 36 ? frame_header(&from, data, n) : 0;
         if (command == DP_PING || command == DP_PONG)
         {
             tDpPlayer* peer = machine(s, from);
+            if (!peer && command == DP_PING) dismiss(s, from);
             if (!from_peer(peer, from)) continue;
-            peer->seen = now_ms();
+            heard(peer);
             if (command == DP_PING)
                 send_ping(s, peer, s->systemId, get32(data + 32), DP_PONG);
             continue;
@@ -1230,7 +1473,7 @@ odp_event_kind odp_poll(odp_context* s, odp_event* event)
         if (!p || is_machine(p) || p->owner == s->systemId) continue;
         tDpPlayer* peer = lookup(s, p->owner);
         if (!from_peer(peer, from)) continue;
-        peer->seen = now_ms();
+        heard(peer);
         event->player = id;
         event->size = n - 8;
         memcpy(event->data, data + 8, event->size);

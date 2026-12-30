@@ -72,7 +72,8 @@ odp_context* odp_create(void);
 void odp_close(odp_context* ctx);
 
 /* Call repeatedly with a numeric IPv4 address and an application GUID.
- * Returns 1 with a current session, 0 while searching, or a negative error. */
+ * Returns 1 with a current session, 0 while searching, or a negative error.
+ * A network without a route to the address counts as searching. */
 int odp_find(odp_context* ctx, const char* ipv4, const uint8_t application[16], odp_session* session);
 
 /* Start a join using the instance returned by odp_find on this context.
@@ -94,7 +95,7 @@ int odp_host(odp_context* ctx, const odp_session* session, const uint16_t* passw
 int odp_update(odp_context* ctx, const odp_session* session);
 
 /* The count includes the local user, excludes system players, and can exceed
- * capacity. Pass NULL and zero to count without copying. */
+ * capacity but not ODP_MAX_PLAYERS. Pass NULL and zero to count without copying. */
 size_t odp_players(const odp_context* ctx, odp_player* players, size_t capacity);
 
 /* Unreliable peer datagrams. ODP_ALL_PLAYERS excludes the sender. */

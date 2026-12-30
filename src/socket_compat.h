@@ -48,6 +48,16 @@ static int nonblocking(tDpSocket fd)
     return ioctlsocket(fd, FIONBIO, &enable) == 0;
 }
 
+// Windows reports every datagram which reached a closed port as an error of
+// the next read. One crashed player would hide what everybody else sends.
+static void ignore_closed_ports(tDpSocket fd)
+{
+    BOOL report = FALSE;
+    DWORD size;
+    WSAIoctl(fd, _WSAIOW(IOC_VENDOR, 12) /* SIO_UDP_CONNRESET */, &report, sizeof(report),
+        NULL, 0, &size, NULL, NULL);
+}
+
 static uint32_t now_ms(void)
 {
     return GetTickCount();
@@ -100,6 +110,8 @@ static int nonblocking(tDpSocket fd)
 {
     return fcntl(fd, F_SETFL, O_NONBLOCK) == 0 && fcntl(fd, F_SETFD, FD_CLOEXEC) == 0;
 }
+
+static void ignore_closed_ports(tDpSocket fd) { (void)fd; }
 
 static uint32_t now_ms(void)
 {
