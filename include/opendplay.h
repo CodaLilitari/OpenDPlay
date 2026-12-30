@@ -80,7 +80,9 @@ int odp_find(odp_context* ctx, const char* ipv4, const uint8_t application[16], 
  * A NULL or empty password requests a game without a password. If start
  * returns ODP_OK, call odp_join_poll until it returns ODP_OK with the local
  * player ID, or a negative error. ODP_PENDING means it needs another poll.
- * Close the context to cancel. The join deadline is five seconds. */
+ * Close the context to cancel. The join deadline is five seconds.
+ * By ODP_OK the others have been told about the local player, except those whose
+ * machine does not answer. The caller can load a level then without polling. */
 int odp_join_start(odp_context* ctx, const uint8_t instance[16],
                    const uint16_t* password, const uint16_t* name);
 int odp_join_poll(odp_context* ctx, uint32_t* id);

@@ -961,7 +961,7 @@ static void receive_id(odp_context* s, const uint8_t* data, size_t size)
         }
     }
     s->bJoined = 1;
-    s->bJoining = 0;
+    s->joinTime = now_ms();
 }
 
 static int frame_header(tDpAddress* from, const uint8_t* data, size_t size)
@@ -982,7 +982,7 @@ static void receive_control(odp_context* s, tDpAddress from, const uint8_t* data
         return;
     }
     if (s->error) return;
-    if (s->bJoining && same_machine(s->host, from))
+    if (!s->bJoined && same_machine(s->host, from))
     {
         if (command == DP_REFUSE && size == 32)
             s->error = reply_status(get32(data + 28));
@@ -1313,11 +1313,17 @@ int odp_join_poll(odp_context* s, uint32_t* id)
 {
     if (!s || !id) return ODP_E_ARGUMENT;
     if (!s->bJoining) return ODP_E_STATE;
-    if (now_ms() - s->joinTime >= 5000 && !s->error) s->error = ODP_E_TIMEOUT;
+    if (!s->bJoined && now_ms() - s->joinTime >= 5000 && !s->error) s->error = ODP_E_TIMEOUT;
     if (!s->error) pump(s);
     if (s->bLost && !s->error) s->error = ODP_E_TIMEOUT; // the host left meanwhile
     if (s->error) return s->error;
     if (!s->bJoined) return ODP_PENDING;
+    // The game may load a level next and not poll meanwhile. Connections to
+    // the other guests take a moment. Let them hear of us first, but do not
+    // wait long for a machine which is gone.
+    for (int i = 0; i < DP_STREAMS && now_ms() - s->joinTime < DP_QUIET / 4; ++i)
+        if (s->tx[i].fd != DP_INVALID_SOCKET && s->tx[i].used) return ODP_PENDING;
+    s->bJoining = 0;
     // Whoever came or went during the join is in odp_players already, or not.
     s->pendingCount = 0;
     *id = s->playerId;

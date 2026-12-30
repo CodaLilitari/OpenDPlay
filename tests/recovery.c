@@ -21,6 +21,16 @@ static uint32_t now_ms(void)
     return elapsed += step < 40 ? step : 40;
 }
 
+/* On one machine a connection is mostly there at once. Between two it takes a
+ * moment. */
+static int bSlowNetwork;
+static int slow_poll(struct pollfd* p, int count, int ms)
+{
+    return bSlowNetwork ? 0 : socket_poll(p, count, ms);
+}
+#undef socket_poll
+#define socket_poll slow_poll
+
 #include "../src/opendplay.c"
 
 #include <stdio.h>
@@ -444,6 +454,61 @@ static void test_slow_join(void)
     odp_close(b.s);
     odp_close(a.s);
     odp_close(host.s);
+}
+
+/* The game loads its level as soon as it has joined, and does not poll until
+ * that is done. The other guests should have heard of it by then. */
+static void test_introductions(void)
+{
+    tPeer host = host_game(NULL), a = arrive(), b = arrive(), c = arrive(), d = arrive();
+    tPeer* all[] = {&host, &a, &b, &c, &d};
+    CHECK(enter(&a, NULL, all, 1, NULL) == ODP_OK);
+    CHECK(begin(&b, NULL, all, 2) == ODP_OK);
+    almost(&b, all, 2);
+    bSlowNetwork = 1;
+    uint32_t start = now_ms();
+    int status, bTwice = 0;
+    while ((status = odp_join_poll(b.s, &b.id)) == ODP_PENDING)
+    {
+        /* Meanwhile an answer which comes twice does no harm. */
+        if (b.s->bJoined && !bTwice++)
+            reply_id(host.s, lookup(host.s, b.s->systemId)->address, 8);
+        service_all(all, 2);
+        if (now_ms() - start > 100) bSlowNetwork = 0;
+    }
+    CHECK(status == ODP_OK && bTwice && !bSlowNetwork);
+    CHECK(odp_join_poll(b.s, &b.id) == ODP_E_STATE);
+    start = now_ms();
+    while (a.joined != b.id)
+    {
+        service_all(all, 2);
+        CHECK(now_ms() - start < 500);
+    }
+
+    /* A machine which is gone does not hold it up for long. */
+    CHECK(begin(&c, NULL, all, 3) == ODP_OK);
+    almost(&c, all, 3);
+    bSlowNetwork = 1;
+    start = now_ms();
+    CHECK(finish(&c, all, 3) == ODP_OK);
+    CHECK(now_ms() - start >= DP_QUIET / 4 && now_ms() - start < DP_QUIET / 2);
+    bSlowNetwork = 0;
+    settle(all, 4, 4);
+
+    /* Whoever has joined is no longer late, whatever happens meanwhile. */
+    CHECK(begin(&d, NULL, all, 4) == ODP_OK);
+    almost(&d, all, 4);
+    bSlowNetwork = 1;
+    while (!d.s->bJoined)
+    {
+        CHECK(odp_join_poll(d.s, &d.id) == ODP_PENDING);
+        service_all(all, 4);
+    }
+    d.s->joinTime -= 6000;
+    CHECK(odp_join_poll(d.s, &d.id) == ODP_OK);
+    bSlowNetwork = 0;
+    settle(all, 5, 5);
+    for (int i = 5; i-- > 0;) odp_close(all[i]->s);
 }
 
 /* A Microsoft host does not notice that a returning player has the address of
@@ -1091,6 +1156,7 @@ int main(void)
     test_unfinished_join();
     test_abandoned_join();
     test_slow_join();
+    test_introductions();
     test_predecessor();
     test_dismissal();
     test_repeated_requests();
