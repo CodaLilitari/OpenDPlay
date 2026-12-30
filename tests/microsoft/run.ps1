@@ -249,6 +249,7 @@ Play 'Microsoft DirectPlay hosts while an OpenDPlay player crashes and returns' 
     Expect-Talk Host, Witness, Returned
     Expect 'Returned recognized its old player ID' ((Read-Log Returned) -contains "previous $(Get-Id Crasher)")
     Expect 'Witness saw Crasher leave' ((Read-Log Witness) -contains "- $(Get-Id Crasher)")
+    Expect 'Witness recognized the superseded ID' ((Read-Log Witness) -contains "previous $(Get-Id Crasher)")
     Expect "it returned at once ($(Get-Delay Returned) ms)" ((Get-Delay Returned) -lt 2000)
 }
 

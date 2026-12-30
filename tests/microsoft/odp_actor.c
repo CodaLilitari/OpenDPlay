@@ -90,7 +90,12 @@ int main(int argc, char** argv)
         while ((kind = odp_poll(ctx, &e)) != ODP_IDLE)
         {
             if (kind == ODP_PLAYER_JOINED) say("+ %lu", (unsigned long)e.player);
-            if (kind == ODP_PLAYER_LEFT) say("- %lu", (unsigned long)e.player);
+            if (kind == ODP_PLAYER_LEFT)
+            {
+                say("- %lu", (unsigned long)e.player);
+                if (odp_is_previous_player(ctx, e.player))
+                    say("previous %lu", (unsigned long)e.player);
+            }
             if (kind == ODP_SESSION_LOST) say("lost");
             if (kind == ODP_DATA && actor_message(&a, e.player, (const char*)e.data, (DWORD)e.size, text))
                 odp_send(ctx, e.player, text, strlen(text));

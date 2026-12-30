@@ -75,7 +75,7 @@ struct odp_context
     uint32_t queryTime, replyTime, joinTime;
     int bHost, bFound, bJoined, error;
     tDpPlayer players[DP_RECORDS];
-    uint32_t previous[ODP_MAX_PLAYERS]; // application IDs at our endpoint before we joined
+    uint32_t previous[ODP_MAX_PLAYERS]; // application IDs replaced at the same IP and TCP port
     size_t previousCount;
     struct { odp_event_kind kind; uint32_t id; } pending[ODP_MAX_PLAYERS * 2];
     size_t pendingCount;
@@ -671,6 +671,18 @@ static void send_roster(odp_context* s, tDpPlayer* joiner)
     control(s, joiner->address, DP_ROSTER, data, pos);
 }
 
+// A Microsoft host can keep scoring a player after it has introduced
+// another machine at the same endpoint. Keep one roster's worth of IDs.
+static void remember_previous(odp_context* s, uint32_t id)
+{
+    if (s->previousCount == ODP_MAX_PLAYERS)
+    {
+        --s->previousCount;
+        memmove(s->previous, s->previous + 1, s->previousCount * sizeof(s->previous[0]));
+    }
+    s->previous[s->previousCount++] = id;
+}
+
 static int read_roster(odp_context* s, const uint8_t* data, size_t size)
 {
     if (size < 136 || get32(data + 44) != 36 || get32(data + 32)
@@ -746,7 +758,7 @@ static int read_roster(odp_context* s, const uint8_t* data, size_t size)
         if (records[i].owner != s->systemId && same_machine(records[i].address, self->address))
         {
             // The host can still include these IDs in its game data.
-            if (!is_machine(&records[i])) s->previous[s->previousCount++] = records[i].player.id;
+            if (!is_machine(&records[i])) remember_previous(s, records[i].player.id);
             memset(&records[i], 0, sizeof(records[i]));
         }
     memcpy(s->players, records, sizeof(records));
@@ -950,7 +962,18 @@ static void forward_join(odp_context* s, const uint8_t* data, size_t size)
         // process which is gone, or to a join which the host gave up on.
         tDpPlayer* stale = machine(s, joining.address);
         if (stale && stale->owner == s->hostId) return;
-        if (stale) remove_player(s, stale->owner);
+        if (stale)
+        {
+            // Guests already in the game need the same information as the
+            // returning guest when the host repeats its old player list.
+            for (int i = 0; i < DP_RECORDS; ++i)
+            {
+                tDpPlayer* p = &s->players[i];
+                if (p->owner == stale->owner && !is_machine(p))
+                    remember_previous(s, p->player.id);
+            }
+            remove_player(s, stale->owner);
+        }
         peer = lookup(s, 0);
         if (!peer) return;
         *peer = joining;

@@ -49,7 +49,7 @@ See [the public interface](include/opendplay.h) and [the complete native example
 - A guest can stop polling for a while, for example to load a level. The others admit newcomers without it after two seconds at most, and it meets them when it returns. After a minute of silence it is dropped. A host which stops polling answers nobody until it returns.
 - `ODP_SESSION_LOST` ends the session for this player. The host left, was silent for a minute, or has dropped this player in the meantime.
 - Send an unreliable datagram with `odp_send`, addressed to a player ID or `ODP_ALL_PLAYERS`. Broadcasts exclude the sender. Player IDs are opaque 32-bit values. Use the roster to map IDs to application slots.
-- If a host still lists a previous player at the local IP and TCP port, OpenDPlay omits it from the initial roster. Use `odp_is_previous_player` to recognize that specific retired ID in game-level state. An unknown ID alone does not establish a departure.
+- Use `odp_is_previous_player` when the game's own player list lags behind DirectPlay. It recognizes a previous occupant of our endpoint in the initial roster and a peer replaced by a host introduction at the same IP and TCP port. It remembers up to `ODP_MAX_PLAYERS` superseded application IDs. A matching name, a shared IP or an unknown ID alone does not establish a departure.
 - Release each context with `odp_close`, including after a failed or cancelled join. Start a fresh context for the next session.
 
 ## Compatibility and limits
@@ -67,7 +67,7 @@ An OpenDPlay host can replace a missing player at the same IP and TCP port after
 
 Microsoft hosts control their own admission and timeout rules. A returning guest may get a new ID before the old one disappears if there is a free place. A full retail game can require waiting for the old entry to expire. See the [CD recovery checks](docs/CD_RECOVERY.md).
 
-A network failure of less than a minute is not the end of the session. Those who joined or left in the meantime are announced again when the connection is back. Only a departure can be missed if the failure was long enough to break connections. The missing player then disappears after a minute.
+Established peers can recover after a short outage. The library repeats missed introductions when connectivity returns. A lost departure can leave an entry visible for a minute. A guest can still lose a session when an outage interrupts its admission, even if the outage lasts less than a minute.
 
 There is no general COM replacement, DLL installation, lobby launching, IPX, DirectPlay 8, NAT traversal, encryption, groups, guaranteed game-message service or host migration. The library does not translate traffic between unrelated protocols. Multiplayer support in another game depends on that game's session flags, message formats and delivery requirements.
 
@@ -81,7 +81,7 @@ There is no general COM replacement, DLL installation, lobby launching, IPX, Dir
 - [Storms on a virtual LAN](tools/storm/README.md) kill, freeze and disconnect up to nine players, each in a process of its own. Every player must then list and hear the others, and no join may fail without a good reason. This one is started by hand.
 - [Short scenes with Microsoft DirectPlay](tests/microsoft/run.ps1) repeat this on Windows Server 2022 and 2025 with a 32-bit `IDirectPlay3A` player on either side. Players crash and return, leave, join past dead, busy and local players or all at once, get back into a full session, hear introductions twice, and are told that they were dropped.
 - [Frame tests](tests/frames.c) use synthetic byte vectors for discovery, split and combined TCP frames, and the two arrival orders of system and application players. They include a newer host introducing an older peer and IDs with the high bit set.
-- In a [native Windows and Linux game test](docs/JEDI_KNIGHT.md), the original Jedi Knight 1.0 and official 1.01 clients on Windows 11 joined the same Ubuntu host in WSL2. All three games agreed on the final scores after a saber kill. Each Windows version also hosted a Linux guest. The 1.0 test covered leave and rejoin. The 1.01 test covered password-protected team play. Both used the CD's DirectX 5 TCP/IP provider.
+- In [native Windows and Linux matches](docs/CD_RECOVERY.md#native-windows-and-linux), CD 1.0 and official 1.01 joined the same Linux host. Each also hosted two Linux guests. Both Linux guests kept a single active row for a returning player, even while the host reported the old ID as active. The [earlier gameplay checks](docs/JEDI_KNIGHT.md) cover checksums, combat, team scores and passwords.
 - [Windows Server 2022 and 2025 runs](https://github.com/CodaLilitari/OpenJedaii/actions/runs/52613629029) paired a 32-bit Microsoft peer and a 64-bit OpenDPlay peer over loopback. Each hosted once on each system. Both peers received ten broadcasts and ten directed replies per session.
 - Separate sessions paired a native Linux peer with Microsoft DirectPlay under 32-bit Wine in both hosting directions. Manual game tests require your own software. The automated tests contain no Microsoft binaries, game assets or session captures.
 

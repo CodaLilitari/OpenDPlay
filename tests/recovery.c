@@ -661,6 +661,11 @@ static void test_predecessor(void)
         ghost->owner = GHOST;
         ghost->address = joining->address;
         ghost->seen = ghost->ping = now_ms();
+        /* The guest who stayed connected knew the old player. The host's
+         * introduction of its replacement is waiting on that guest's stream. */
+        tDpPlayer* known = lookup(busy.s, 0);
+        CHECK(known);
+        *known = *ghost;
     }
     uint64_t bit = UINT64_C(1) << (joining - host.s->players);
     joining->waiting |= bit;
@@ -685,7 +690,18 @@ static void test_predecessor(void)
     memset(returned, 0, sizeof(*returned));
     remove_player(host.s, GHOST);
     settle(all, 3, 3);
+    CHECK(busy.leaves == 1 && busy.left == GHOST + 1 && busy.joined == a.id);
+    CHECK(odp_is_previous_player(busy.s, GHOST + 1));
+    CHECK(!odp_is_previous_player(busy.s, GHOST) && !odp_is_previous_player(busy.s, a.id));
+    CHECK(!odp_is_previous_player(busy.s, busy.id) && !odp_is_previous_player(busy.s, host.id));
     talk(&a, &busy, all, 3);
+
+    /* A long match may see more replacements than there are seats. */
+    for (int i = 0; i < ODP_MAX_PLAYERS; ++i)
+        remember_previous(busy.s, GHOST + 2 + i);
+    CHECK(!odp_is_previous_player(busy.s, GHOST + 1));
+    CHECK(odp_is_previous_player(busy.s, GHOST + 2));
+    CHECK(odp_is_previous_player(busy.s, GHOST + 1 + ODP_MAX_PLAYERS));
     odp_close(a.s);
     odp_close(busy.s);
     odp_close(host.s);
