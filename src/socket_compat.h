@@ -18,6 +18,8 @@ typedef int tDpSockLen;
 #define DP_INVALID_SOCKET INVALID_SOCKET
 #define socket_close closesocket
 #define socket_poll WSAPoll
+#define socket_error() WSAGetLastError()
+#define DP_CONNREFUSED WSAECONNREFUSED
 
 static int sockets_init(void)
 {
@@ -92,6 +94,8 @@ typedef socklen_t tDpSockLen;
 #define DP_INVALID_SOCKET (-1)
 #define socket_close close
 #define socket_poll poll
+#define socket_error() errno
+#define DP_CONNREFUSED ECONNREFUSED
 
 static int sockets_init(void) { return 1; }
 static void sockets_finish(void) {}

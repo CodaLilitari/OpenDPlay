@@ -49,6 +49,7 @@ See [the public interface](include/opendplay.h) and [the complete native example
 - A guest can stop polling for a while, for example to load a level. The others admit newcomers without it after two seconds at most, and it meets them when it returns. After a minute of silence it is dropped. A host which stops polling answers nobody until it returns.
 - `ODP_SESSION_LOST` ends the session for this player. The host left, was silent for a minute, or has dropped this player in the meantime.
 - Send an unreliable datagram with `odp_send`, addressed to a player ID or `ODP_ALL_PLAYERS`. Broadcasts exclude the sender. Player IDs are opaque 32-bit values. Use the roster to map IDs to application slots.
+- If a host still lists a previous player at the local IP and TCP port, OpenDPlay omits it from the initial roster. Use `odp_is_previous_player` to recognize that specific retired ID in game-level state. An unknown ID alone does not establish a departure.
 - Release each context with `odp_close`, including after a failed or cancelled join. Start a fresh context for the next session.
 
 ## Compatibility and limits
@@ -62,7 +63,9 @@ The first target is a small, trusted IPv4 LAN. OpenDPlay uses UDP 47624 for dire
 | Traffic | IPv4 TCP management, peer UDP datagrams up to 4096 bytes, directed and broadcast delivery |
 | Providers | DirectX 5 wire version 7 and later DirectPlay wire version 14 in the peer mode tested here |
 
-A player who disappears without `odp_close` stays listed for up to a minute. It can return from the same address after two quiet seconds, which replaces the old entry, even if the session is full. Before that the host answers that the session is full, because two machines behind one router can look the same. A Microsoft host keeps a dead player for more than a minute. An OpenDPlay player can return to it at once all the same.
+An OpenDPlay host can replace a missing player at the same IP and TCP port after two quiet seconds, even at capacity. The DirectX 5 provider often picks another port. With keepalives enabled, the host can reclaim a quiet DX5 guest's place early if the guest previously sent data, the return connection has closed, and its original listener explicitly refuses a reconnect. If a CD game searches from the same IP as a missing newer guest in a full session, the host makes the same check for that guest. Discovery can show the updated count on the next refresh. Otherwise the normal timeout applies. A closed sending stream, a shared IP or a matching name alone does not free a place.
+
+Microsoft hosts control their own admission and timeout rules. A returning guest may get a new ID before the old one disappears if there is a free place. A full retail game can require waiting for the old entry to expire. See the [CD recovery checks](docs/CD_RECOVERY.md).
 
 A network failure of less than a minute is not the end of the session. Those who joined or left in the meantime are announced again when the connection is back. Only a departure can be missed if the failure was long enough to break connections. The missing player then disappears after a minute.
 
@@ -71,7 +74,8 @@ There is no general COM replacement, DLL installation, lobby launching, IPX, Dir
 ## How this was checked
 
 - [Session tests](tests/session.c) run separate contexts over loopback, including a wrong password, a full or closed session, concurrent joiners, a late peer talking directly to another guest, departure, rejoin and loss of host.
-- [Recovery tests](tests/recovery.c) end a guest the way a crash does and bring it back on the same port. They admit others past dead, busy and hesitant guests, cut one off while somebody joins, let several join at once and leave during a join, and fill a session up. A newcomer who stops polling as soon as it has joined must be known to the others. On Windows they check that a crashed player does not hide what the others send.
+- [CD recovery checks](docs/CD_RECOVERY.md) cover the original and patched games using Microsoft's DirectX 5 provider under Wine, including two guests restarting together, the retail host's old score slots, and level loading. The earlier native Windows games are recorded separately.
+- [Recovery tests](tests/recovery.c) end a guest the way a crash does and bring it back on either the same port or a new one. They also queue a complete DX5 request after its sender closes the stream. They admit others past dead, busy and hesitant guests, cut one off while somebody joins, let several join at once and leave during a join, and fill a session up. A newcomer who stops polling as soon as it has joined must be known to the others. On Windows they check that a crashed player does not hide what the others send.
 - [Random sessions](tests/random.c) let up to seven peers join, leave, crash, pause and lose their network in any order. Afterwards all who are left must list the same players. In half of the sessions connections take a few frames, as between two real machines. A failure prints the seed which repeats it. This runs on simulated time on Linux.
 - [A virtual switch](tests/lan.sh) connects two Linux machines. A guest on the host's own machine uses `127.0.0.1` and one on the other machine does not. Everybody hears everybody.
 - [Storms on a virtual LAN](tools/storm/README.md) kill, freeze and disconnect up to nine players, each in a process of its own. Every player must then list and hear the others, and no join may fail without a good reason. This one is started by hand.

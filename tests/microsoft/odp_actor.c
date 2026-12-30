@@ -78,6 +78,9 @@ int main(int argc, char** argv)
         return 1;
     }
     say("in %lu after %lu ms", (unsigned long)me, (unsigned long)(GetTickCount() - start));
+    for (size_t i = 0; i < ctx->previousCount; ++i)
+        if (odp_is_previous_player(ctx, ctx->previous[i]))
+            say("previous %lu", (unsigned long)ctx->previous[i]);
     start = GetTickCount();
     while (GetTickCount() - start < a.duration)
     {

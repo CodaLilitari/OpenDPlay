@@ -12,7 +12,7 @@ python3 storm.py run --version now --seed 1 --minutes 10 --profile mix
 python3 storm.py summary logs/results-now-*.jsonl
 ```
 
-For several runs at the same time, give each its own `--arena` number. The profiles are `mix` for everything, `nocable` without pulled cables, `slots` with fewer places than players, and `long`, which waits until dead players have timed out and then allows no ghosts.
+Choose an unused `--arena` number. The runner refuses an arena that is still in use and removes only the namespaces and temporary files it created. The profiles are `mix` for everything, `nocable` without pulled cables, `slots` with fewer places than players, and `long`, which waits until dead players have timed out and then allows no ghosts.
 
 A storm with a fault leaves its schedule and complete log in `logs`. `storm.py replay FILE -v` repeats it and `storm.py minimise FILE` shortens it. The seed fixes the schedule, not the timing, so a rare fault may need several attempts.
 

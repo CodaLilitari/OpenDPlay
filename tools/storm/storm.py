@@ -46,15 +46,23 @@ class Arena:
         self.number = number
         self.switch = f"odp-{number}-sw"
         self.spaces = [f"odp-{number}-h"] + [f"odp-{number}-g{i}" for i in range(1, 8)]
-        self.teardown()
-        ip("netns", "add", self.switch)
-        ip("-n", self.switch, "link", "add", "odp-br", "type", "bridge", "forward_delay", "0", "stp_state", "0")
-        ip("-n", self.switch, "link", "set", "odp-br", "up")
-        for i, space in enumerate(self.spaces):
-            self.plug(i, space)
+        self.created = []
+        try:
+            self.add(self.switch)
+            ip("-n", self.switch, "link", "add", "odp-br", "type", "bridge", "forward_delay", "0", "stp_state", "0")
+            ip("-n", self.switch, "link", "set", "odp-br", "up")
+            for i, space in enumerate(self.spaces):
+                self.plug(i, space)
+        except BaseException:
+            self.teardown()
+            raise
+
+    def add(self, space):
+        ip("netns", "add", space)
+        self.created.append(space)
 
     def plug(self, i, space):
-        ip("netns", "add", space)
+        self.add(space)
         ip("-n", self.switch, "link", "add", f"odp-p{i}", "type", "veth", "peer", "name", "odp-e0", "netns", space)
         ip("-n", self.switch, "link", "set", f"odp-p{i}", "master", "odp-br", "up")
         ip("-n", space, "addr", "add", f"{self.address(i)}/24", "dev", "odp-e0")
@@ -77,8 +85,8 @@ class Arena:
             ip("-n", space, "neigh", "flush", "all", check=False)
 
     def teardown(self):
-        for space in (self.switch, f"odp-{self.number}-h", *(f"odp-{self.number}-g{i}" for i in range(1, 8))):
-            ip("netns", "del", space, check=False)
+        while self.created:
+            ip("netns", "del", self.created.pop(), check=False)
 
 
 class Player:
@@ -238,11 +246,7 @@ class Storm:
     def __init__(self, arena, version, options, events, label, long=False, observe=0, attempts=4, scratch=None):
         self.arena, self.version, self.options, self.events = arena, version, options, events
         self.label, self.long, self.observe, self.attempts = label, long, observe, attempts
-        scratch = scratch or os.path.join(tempfile.gettempdir(), f"opendplay-storm-{arena.number}")
-        os.makedirs(scratch, exist_ok=True)
-        for name in os.listdir(scratch):
-            os.unlink(os.path.join(scratch, name))
-        self.errors = os.path.join(scratch, "stderr")
+        self.scratch = scratch
         self.selector = selectors.DefaultSelector()
         self.players, self.at, self.timers, self.log = [], {}, [], []
         self.wanted = set()
@@ -673,6 +677,12 @@ class Storm:
                              recently_dead=silent, after_host_freeze=bool(thaw and start - max(thaw) < 6000))
 
     def run(self):
+        prefix = f"opendplay-storm-{self.arena.number}-"
+        with self.selector, tempfile.TemporaryDirectory(prefix=prefix, dir=self.scratch) as work:
+            self.errors = os.path.join(work, "stderr")
+            return self._run()
+
+    def _run(self):
         try:
             self.arena.forget()
             host = self.start(0)

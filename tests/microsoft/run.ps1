@@ -2,15 +2,15 @@
 # Windows machine and checks who heard whom. Processes are ended without a
 # goodbye, paused, lose their connections, and use 127.0.0.1 as well as the
 # machine's LAN address. Needs the legacy DirectPlay component, odp_actor.exe
-# and a 32-bit dplay_actor.exe. Ends Microsoft's dplaysvr.exe after each session.
+# and a 32-bit dplay_actor.exe.
 # See LICENSE, LICENSE-ADDENDUM.md and NOTICE.
 param([Parameter(Mandatory)][string]$Actors)
 $ErrorActionPreference = 'Stop'
-$logs = Join-Path ([IO.Path]::GetTempPath()) "odp-actors-$PID"
-$null = New-Item -ItemType Directory -Force -Path $logs
 $lan = (Get-NetIPConfiguration | Where-Object IPv4DefaultGateway | Select-Object -First 1).IPv4Address.IPAddress |
     Select-Object -First 1
 if (-not $lan) { throw 'This check needs a network address other than 127.0.0.1.' }
+$logs = Join-Path ([IO.Path]::GetTempPath()) ("odp-actors-" + [IO.Path]::GetRandomFileName())
+$null = New-Item -ItemType Directory -Path $logs
 $programs = @{ OpenDPlay = 'odp_actor.exe'; Microsoft = 'dplay_actor.exe' }
 $failures = 0
 $lastMicrosoft = [Diagnostics.Stopwatch]::StartNew()
@@ -62,9 +62,9 @@ function Play([string]$title, [scriptblock]$scene, [scriptblock]$check) {
         if ($script:sceneFailed) {
             foreach ($name in $script:cast.Keys) { Write-Host "    --- $name"; Read-Log $name | ForEach-Object { Write-Host "    $_" } }
         }
-        # This helper of a Microsoft host would keep the discovery port.
-        Get-Process dplaysvr -ErrorAction SilentlyContinue | Stop-Process -Force
-        Remove-Item -Path (Join-Path $logs '*.out') -ErrorAction SilentlyContinue
+        foreach ($name in $script:cast.Keys) {
+            Remove-Item -LiteralPath (Join-Path $logs "$name.out") -ErrorAction SilentlyContinue
+        }
     }
 }
 function Stop-Actor([string]$name) { Stop-Process -InputObject $script:cast[$name] -Force }
@@ -211,6 +211,8 @@ Play 'An OpenDPlay host gives up on a Microsoft guest and tells it' {
     Expect 'Microsoft DirectPlay lost the session' ((Read-Log Guest) -contains 'lost')
 }
 
+# Run Microsoft hosts last. Their shared discovery helper can keep the port
+# after the game exits. Leave the helper to Windows.
 Play 'A Microsoft host no longer knows an OpenDPlay guest and tells it' {
     Enter-Actor Microsoft Host host, 20
     Start-Sleep 2
@@ -245,10 +247,11 @@ Play 'Microsoft DirectPlay hosts while an OpenDPlay player crashes and returns' 
 } {
     # The host itself keeps the dead player for about 90 seconds.
     Expect-Talk Host, Witness, Returned
+    Expect 'Returned recognized its old player ID' ((Read-Log Returned) -contains "previous $(Get-Id Crasher)")
     Expect 'Witness saw Crasher leave' ((Read-Log Witness) -contains "- $(Get-Id Crasher)")
     Expect "it returned at once ($(Get-Delay Returned) ms)" ((Get-Delay Returned) -lt 2000)
 }
 
 Write-Host "`nLAN address $lan, $failures failed expectation(s)"
-Remove-Item -LiteralPath $logs -Recurse -Force -ErrorAction SilentlyContinue
+[IO.Directory]::Delete($logs)
 exit [int]($failures -ne 0)

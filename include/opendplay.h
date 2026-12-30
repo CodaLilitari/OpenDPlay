@@ -100,6 +100,11 @@ int odp_update(odp_context* ctx, const odp_session* session);
  * capacity but not ODP_MAX_PLAYERS. Pass NULL and zero to count without copying. */
 size_t odp_players(const odp_context* ctx, odp_player* players, size_t capacity);
 
+/* True only for a superseded application player at our own IP and TCP port
+ * in the host's initial roster. Its ID can still occur in game data until
+ * the host times it out. Unknown IDs and current players return false. */
+int odp_is_previous_player(const odp_context* ctx, uint32_t id);
+
 /* Unreliable peer datagrams. ODP_ALL_PLAYERS excludes the sender. */
 int odp_send(odp_context* ctx, uint32_t to, const void* data, size_t size);
 

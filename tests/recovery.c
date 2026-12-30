@@ -251,6 +251,90 @@ static void test_restart(void)
     odp_close(host.s);
 }
 
+/* The provider can pick another listener on restart. Keep two guests at
+ * one IP with identical names. Both lose their streams, but one is still
+ * listening while it loads. The old listener of the other refuses a return
+ * connection. Neither an IP match nor a closed stream identifies a crash. */
+static void test_changed_port(int version, int notify)
+{
+    tPeer host = host_game(NULL), busy = arrive(), cd = arrive(), again = arrive(), search = arrive();
+    tPeer* all[] = {&host, &busy, &cd};
+    odp_session game = host.s->session;
+    game.max_players = 3;
+    CHECK(odp_update(host.s, &game) == ODP_OK);
+    CHECK(enter(&busy, NULL, all, 1, NULL) == ODP_OK);
+    CHECK(enter(&cd, NULL, all, 2, NULL) == ODP_OK);
+    settle(all, 3, 3);
+
+    /* Exercise both host paths with real sockets and no CD dependency. */
+    tDpPlayer* a = machine_of(&host, cd.id);
+    tDpPlayer* b = machine_of(&host, busy.id);
+    a->address.version = b->address.version = version;
+    talk(&cd, &host, all, 3);
+    talk(&busy, &host, all, 3);
+    CHECK(a->address.ip == b->address.ip);
+    CHECK(a->sourcePort && b->sourcePort);
+    CHECK(again.s->local.tcp != a->address.tcp);
+    uint32_t old = cd.id;
+    break_connections(&busy);
+    crash(&cd);
+    service(&host);
+    CHECK(!host.leaves);
+    a->seen = b->seen = now_ms() - DP_QUIET - 1;
+    if (version == DP_DIALECT)
+    {
+        // A temporary outage alone is not a request to replace the
+        // player. Nor is an ordinary search from another OpenDPlay game.
+        tDpAddress from = {a->address.ip, search.s->local.tcp, 0, DP_DIALECT};
+        advertise(host.s, from);
+        service(&host);
+        CHECK(!host.leaves && a->listener == DP_UNCHECKED && b->listener == DP_UNCHECKED);
+        // A CD query also leaves established players alone when
+        // there is room, or when the query comes from another IP.
+        from.version = DP_DX5;
+        game.max_players = 4;
+        CHECK(odp_update(host.s, &game) == ODP_OK);
+        advertise(host.s, from);
+        game.max_players = 3;
+        CHECK(odp_update(host.s, &game) == ODP_OK);
+        from.ip = htonl(0x7f000002);
+        advertise(host.s, from);
+        CHECK(a->listener == DP_UNCHECKED && b->listener == DP_UNCHECKED);
+        from.ip = a->address.ip;
+        advertise(host.s, from);
+    }
+
+    uint32_t start = now_ms();
+    int notified = 0;
+    while (!host.leaves)
+    {
+        service_all(all, 1);
+        /* A departure on another stream may flush the return connection
+         * before the host's next poll. The refusal must still count. */
+        if (notify && !notified && a->listener == DP_CHECKED)
+        {
+            uint8_t goodbye[48] = {0};
+            put32(goodbye + 32, 0x5021);
+            control(host.s, a->address, DP_DELETE, goodbye, sizeof(goodbye));
+            notified = 1;
+        }
+        CHECK(now_ms() - start < 5000); /* Windows retries a closed port. */
+    }
+    CHECK(host.leaves == 1 && host.left == old && lookup(host.s, busy.id));
+    CHECK(enter(&again, NULL, all, 2, NULL) == ODP_OK);
+    CHECK(again.s->session.num_players == 2 && again.id != old);
+    all[2] = &again;
+    settle(all, 3, 3);
+    CHECK(busy.leaves == 1 && busy.left == old && !lookup(again.s, old));
+    talk(&busy, &again, all, 3);
+    talk(&busy, &host, all, 3);
+    CHECK(host.leaves == 1);
+    odp_close(search.s);
+    odp_close(again.s);
+    odp_close(busy.s);
+    odp_close(host.s);
+}
+
 /* One guest is loading a level and polls nothing for a while. */
 static void test_busy_guest(void)
 {
@@ -429,6 +513,46 @@ static void test_abandoned_join(void)
     }
 }
 
+/* The CD provider can close the stream as soon as it asks for a system
+ * player ID. The answer travels back over a separate connection. */
+static void test_cd_queue(void)
+{
+    tPeer host = host_game(NULL), a = arrive(), b = arrive();
+    tPeer* early[] = {&host};
+    find(&b, early, 1);
+    CHECK(begin(&a, NULL, early, 1) == ODP_OK);
+    almost(&a, early, 1); /* block a second admission until we finish */
+
+    tDpStream request = {.fd = DP_INVALID_SOCKET};
+    CHECK(open_stream(&request, b.s->host));
+    request.used = 32;
+    header(b.s, request.data, DP_REQUEST_ID, request.used);
+    put16(request.data + 26, DP_DX5);
+    put32(request.data + 28, 9);
+    for (uint32_t start = now_ms(); request.used; sleep_ms(2))
+        CHECK(flush(&request) && now_ms() - start < 1000);
+    drop(&request);
+    for (uint32_t start = now_ms(); !host.s->bQueue;)
+    {
+        service_all(early, 1);
+        CHECK(now_ms() - start < 1000);
+    }
+    for (int i = 0; i < 5; ++i) service_all(early, 1);
+    CHECK(host.s->bQueue);
+    CHECK(finish(&a, early, 1) == ODP_OK);
+    for (uint32_t start = now_ms(); !host.joins || !host.s->joiningId;)
+    {
+        service_all(early, 1);
+        CHECK(now_ms() - start < 1000);
+    }
+    tDpPlayer* next = lookup(host.s, host.s->joiningId);
+    CHECK(next && next->address.version == DP_DX5 && next->address.tcp == b.s->local.tcp);
+    odp_close(b.s);
+    odp_close(a.s);
+    odp_close(host.s);
+}
+
+
 /* From the identifier of its player on, a guest takes itself for joined. */
 static void test_slow_join(void)
 {
@@ -549,6 +673,16 @@ static void test_predecessor(void)
     }
     CHECK(!a.s->hostId && finish(&a, early, 1) == ODP_OK);
     CHECK(odp_players(a.s, NULL, 0) == 3 && !lookup(a.s, GHOST) && !lookup(a.s, GHOST + 1));
+    CHECK(odp_is_previous_player(a.s, GHOST + 1));
+    CHECK(!odp_is_previous_player(a.s, GHOST) && !odp_is_previous_player(a.s, 0));
+    CHECK(!odp_is_previous_player(a.s, busy.id) && !odp_is_previous_player(a.s, a.id));
+    CHECK(!odp_is_previous_player(a.s, GHOST + 2) && !odp_is_previous_player(busy.s, GHOST + 1));
+    tDpPlayer* returned = lookup(a.s, 0);
+    CHECK(returned);
+    returned->player.id = GHOST + 1;
+    returned->owner = busy.s->systemId;
+    CHECK(!odp_is_previous_player(a.s, GHOST + 1)); /* ID back in use */
+    memset(returned, 0, sizeof(*returned));
     remove_player(host.s, GHOST);
     settle(all, 3, 3);
     talk(&a, &busy, all, 3);
@@ -1153,8 +1287,13 @@ int main(void)
     test_unreachable();
     test_password_search();
     test_restart();
+    test_changed_port(DP_DX5, 0);
+    test_changed_port(DP_DX5, 1);
+    test_changed_port(DP_DIALECT, 0);
+    test_changed_port(DP_DIALECT, 1);
     test_unfinished_join();
     test_abandoned_join();
+    test_cd_queue();
     test_slow_join();
     test_introductions();
     test_predecessor();

@@ -2,7 +2,7 @@
 
 These end-to-end tests exercise the [optional OpenJKDF2 provider](https://github.com/shinyquagsire23/OpenJKDF2/pull/586). They check what each game sees, including kills reported by both retail and OpenJKDF2 players. A session appearing in the list only confirms discovery.
 
-OpenDPlay has changed since these runs, mostly in how it handles players who crash, load or lose their network. Those changes were tested with the newer Windows provider and [still need a run with the retail game](handoff.md#what-only-the-retail-game-can-show).
+This page records the native Windows and Linux baseline. The [CD recovery checks](CD_RECOVERY.md) cover the later changes to crashes, simultaneous joins and level loading in a separate test environment.
 
 ## Tested combination
 
