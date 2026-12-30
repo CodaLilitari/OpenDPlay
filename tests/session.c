@@ -84,6 +84,8 @@ static uint32_t connect_peer(odp_context* host, odp_context* first, odp_context*
             }
         }
         else if (status == ODP_PENDING) status = odp_join_poll(c, &id);
+        // It has joined, but its introduction may still wait for a connection.
+        else CHECK(odp_poll(c, &e) == ODP_IDLE);
 
         if (status < 0) break;
         CHECK(tick() - start < 10000);

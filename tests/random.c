@@ -1,6 +1,7 @@
 /* Random sessions. Guests join, leave, crash at any moment, stop polling and
- * lose their network, and so does the host. When it is over, all who are left
- * must list exactly the same players.
+ * lose their network, and so does the host. In half of the sessions it takes
+ * a few frames until a connection is there, as between two real machines. When
+ * it is over, all who are left must list exactly the same players.
  *
  * Time is simulated, so that two minutes take a fraction of a second. This
  * needs a loopback which delivers at once, as on Linux. Includes the source
@@ -18,6 +19,10 @@
 static uint32_t now = 1000;
 static uint32_t now_ms(void) { return now; }
 static void sleep_ms(unsigned ms) { now += ms; }
+
+static int slow_poll(struct pollfd* p, int n, int ms);
+#undef socket_poll
+#define socket_poll slow_poll
 
 #include "../src/opendplay.c"
 
@@ -41,13 +46,18 @@ static const uint8_t app[16] = {
     0x7a,0x20,0x5d,0x9c,0x4f,0x0a,0x2c,0x4e,0x8d,0x31,0x6a,0x27,0xb0,0xf4,0x93,0xc6
 };
 static tPeer peers[NUM]; /* the first one hosts */
-static int count, bTell, joins, timeouts, refusals, losses;
+static int count, bSlow, bTell, joins, timeouts, refusals, losses;
 static unsigned seed, state;
 
 static unsigned rnd(unsigned n)
 {
     state = state * 1103515245u + 12345u;
     return (state >> 16 & 0x7fff) % n;
+}
+
+static int slow_poll(struct pollfd* p, int n, int ms)
+{
+    return bSlow && rnd(3) ? 0 : poll(p, n, ms);
 }
 
 static int is_away(const tPeer* p)
@@ -212,6 +222,7 @@ static void run(void)
     odp_session game = {.name = {'R',0}};
     state = seed * 7919u;
     count = 3 + rnd(NUM - 2);
+    bSlow = rnd(2);
     game.max_players = count - rnd(2);
     memcpy(game.application, app, sizeof(app));
     memset(peers, 0, sizeof(peers));
@@ -219,7 +230,8 @@ static void run(void)
     peers[0].back = now;
     peers[0].state = PLAYING;
     CHECK(peers[0].s && odp_host(peers[0].s, &game, NULL, name, &peers[0].id) == ODP_OK);
-    TELL("seed %u: %d peers for %u places\n", seed, count, (unsigned)game.max_players);
+    TELL("seed %u: %d peers for %u places%s\n", seed, count, (unsigned)game.max_players,
+        bSlow ? ", slow connections" : "");
     for (int i = 1; i < count; ++i) if (rnd(3)) arrive(i);
     play(3000, 10);
     for (int actions = 8 + rnd(14); actions--; play(rnd(3000), 10)) act();
