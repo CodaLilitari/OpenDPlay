@@ -1,0 +1,8 @@
+# G2 stops for a second in the middle of its join. G1 leaves politely meanwhile.
+options {"frames": [33, 16, 33, 16, 16, 16, 16, 16, 16]}
+0 join 1
+300 join 3
+1000 join 2
+1090 freeze 2 1000
+1600 leave 1
+3500 wait 0

@@ -1,0 +1,8 @@
+# Three places. G2 leaves while G1's cable is out, and G3 takes its place within the minute.
+options {"max": 3}
+0 join 1
+300 join 2
+1000 unplug 1 4000
+1500 leave 2
+6500 join 3
+7500 wait 0

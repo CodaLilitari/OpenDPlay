@@ -1,0 +1,4 @@
+# G1 crashes in the middle of joining. G2 comes at the same time.
+0 join 1
+40 crash 1
+50 join 2

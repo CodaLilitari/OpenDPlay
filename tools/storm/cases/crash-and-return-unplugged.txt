@@ -1,0 +1,10 @@
+# G2 crashes while G1's cable is out and returns just after it is back in.
+# The host's stream to G1 is still in TCP back-off, so G2's CREATEPLAYER
+# reaches G1 before the host's DELETE and ADDFORWARD.
+0 join 1
+300 join 2
+1000 unplug 1 8000
+1200 crash 2
+1500 join 3
+9200 join 2
+12000 wait 0

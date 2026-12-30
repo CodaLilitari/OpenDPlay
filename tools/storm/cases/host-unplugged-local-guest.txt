@@ -1,0 +1,5 @@
+# The host's cable is out while the guest on its own PC joins.
+0 join 1
+700 unplug 0 9000
+1200 join 8
+10000 wait 0

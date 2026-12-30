@@ -1,0 +1,5 @@
+# A two-player game. G1 crashes and comes back five seconds later.
+options {"max": 2}
+0 join 1
+1000 crash 1
+6000 join 1

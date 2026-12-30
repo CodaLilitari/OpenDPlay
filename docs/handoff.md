@@ -27,7 +27,7 @@ DirectX 5 machines (wire version 7) are treated more cautiously, because only th
 
 - `ctest` runs [recovery.c](../tests/recovery.c) on Linux, macOS and Windows and [random.c](../tests/random.c) on Linux. I undid each fix on its own, 51 variants. A test failed every time. Two of these only show on Windows and were tried there.
 - 10,000 random sessions with crashes, pauses and pulled cables ended with everybody listing the same players.
-- A storm test with real processes in network namespaces, crashes, cut cables and frozen games ran 170 storms with 7,877 events. No player was missing and no join failed without a good reason. The previous version failed 36 of 38 storms.
+- A [storm test](../tools/storm/README.md) with real processes in network namespaces, crashes, cut cables and frozen games ran 170 storms with 7,877 events. No player was missing and no join failed without a good reason. The previous version failed 36 of 38 storms.
 - [run.ps1](../tests/microsoft/run.ps1) plays thirteen scenes with Microsoft's own DirectPlay on Windows Server 2022 and 2025. [CI](https://github.com/CodaLilitari/OpenDPlay/actions/workflows/test.yml) runs it on every push.
 - A fuzzer sent three million messages under ASan and UBSan without an error.
 - The engine test from the fork passed with the new library, extended by a guest process which is killed and returns. The previous version fails that part.

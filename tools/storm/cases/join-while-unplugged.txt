@@ -1,0 +1,5 @@
+# G1's cable is out while G2 joins. Afterwards G1 must see G2.
+0 join 1
+700 unplug 1 9000
+1200 join 2
+10000 wait 0
