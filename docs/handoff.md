@@ -17,6 +17,7 @@ The engine side of the PR held up. The library worked as long as everybody behav
 | A newcomer could stay invisible to a guest who was busy or cut off. | An early CREATE waits until its owner is known. Introductions are repeated after a broken connection. A machine's older stream is read first. |
 | A player whom the host had dropped played on alone for up to a minute. | The host says so with `YOUAREDEAD` ([MC-DPL4CS] 2.2.55), and guests act on it. |
 | Someone who left while another joined stayed listed there for a minute. | The host passes goodbyes on. |
+| The other guests heard of a newcomer only when its level had loaded. The game does not poll meanwhile, and on a real network a connection is not ready at once. | A join is finished when the introductions have gone out, or half a second later if a machine does not answer. |
 | A guest on the host's own PC was introduced to others as 127.0.0.1. | It is introduced with a zero address, which stands for the sender's. |
 | Jedi Knight's search with a password already typed got no answer. | Any search of the right length or longer is answered. |
 | An address without a route looked like a fatal error in the search. | It counts as searching. |
@@ -25,9 +26,9 @@ DirectX 5 machines (wire version 7) are treated more cautiously, because only th
 
 ## How it was checked
 
-- `ctest` runs [recovery.c](../tests/recovery.c) on Linux, macOS and Windows and [random.c](../tests/random.c) on Linux. I undid each fix on its own, 51 variants. A test failed every time. Two of these only show on Windows and were tried there.
-- 10,000 random sessions with crashes, pauses and pulled cables ended with everybody listing the same players.
-- A [storm test](../tools/storm/README.md) with real processes in network namespaces, crashes, cut cables and frozen games ran 170 storms with 7,877 events. No player was missing and no join failed without a good reason. The previous version failed 36 of 38 storms.
+- `ctest` runs [recovery.c](../tests/recovery.c) on Linux, macOS and Windows and [random.c](../tests/random.c) on Linux. I undid each fix on its own, 57 variants. A test failed every time. Two of these only show on Windows and were tried there.
+- 18,500 random sessions with crashes, pauses and pulled cables ended with everybody listing the same players, 4,500 of them on the final code. Connections took a few frames in part of them. Without that, Linux hides mistakes which a real network and macOS show.
+- A [storm test](../tools/storm/README.md) with real processes in network namespaces, crashes, cut cables and frozen games ran 346 storms with 15,267 events. No player was missing at the end. Two joins timed out because several newcomers before them had frozen in the middle of joining, which is a limit listed below. The previous version failed 61 of 63 storms.
 - [run.ps1](../tests/microsoft/run.ps1) plays thirteen scenes with Microsoft's own DirectPlay on Windows Server 2022 and 2025. [CI](https://github.com/CodaLilitari/OpenDPlay/actions/workflows/test.yml) runs it on every push.
 - A fuzzer sent three million messages under ASan and UBSan without an error.
 - The engine test from the fork passed with the new library, extended by a guest process which is killed and returns. The previous version fails that part.
@@ -50,7 +51,7 @@ If you capture the CD provider's traffic, look at whether it keeps one TCP conne
 
 - A host which stops for more than a minute drops its guests when it returns, before it reads what they sent.
 - During a network failure which breaks connections, a departure can be missed. The ghost goes after a minute.
-- Newcomers are admitted one at a time and not strictly in the order in which they asked. Several who die on arrival one after the other can still cost somebody the five seconds.
+- Newcomers are admitted one at a time and not strictly in the order in which they asked. Several who die or freeze on arrival one after the other can still cost somebody the five seconds.
 - A guest running the previous version of this library ignores a player who joined through 127.0.0.1.
 
 ## Seen in the engine
