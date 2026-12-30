@@ -27,6 +27,9 @@ jobs:
           cmake --install "$RUNNER_TEMP/odp" --prefix "$RUNNER_TEMP/prefix"
           cmake -S examples -B "$RUNNER_TEMP/examples" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/prefix"
           cmake --build "$RUNNER_TEMP/examples"
+      - name: Join from two machines on a virtual switch
+        if: runner.os == 'Linux'
+        run: sudo tests/lan.sh "$RUNNER_TEMP/examples/odp_peer"
 
   windows:
     runs-on: windows-latest
@@ -44,3 +47,59 @@ jobs:
           cmake --install "$RUNNER_TEMP/odp" --prefix "$RUNNER_TEMP/prefix"
           cmake -G "MinGW Makefiles" -S examples -B "$RUNNER_TEMP/examples" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/prefix"
           cmake --build "$RUNNER_TEMP/examples"
+
+  microsoft-player:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the 32-bit player which uses Microsoft's interface
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-i686-win32
+          i686-w64-mingw32-gcc -std=c11 -O2 -static -Wall -Wextra -Werror tests/microsoft/dplay_actor.c -lole32 -o "$RUNNER_TEMP/dplay_actor.exe"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dplay-actor
+          path: ${{ runner.temp }}/dplay_actor.exe
+          retention-days: 1
+
+  microsoft:
+    needs: microsoft-player
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: dplay-actor
+          path: ${{ runner.temp }}/actors
+      - name: Turn on the legacy component of this disposable machine
+        id: legacy
+        shell: powershell
+        run: |
+          $legacy = Get-WindowsOptionalFeature -Online | Where-Object FeatureName -eq DirectPlay
+          if ($legacy -and $legacy.State -eq 'Disabled') {
+            Enable-WindowsOptionalFeature -Online -FeatureName DirectPlay -All -LimitAccess -NoRestart | Out-Null
+          }
+          $missing = 'dplayx.dll','dpwsockx.dll' | Where-Object { -not (Test-Path "$env:WINDIR\SysWOW64\$_") }
+          if ($missing) {
+            '::notice::This image lacks the 32-bit legacy provider. The Microsoft check is skipped.'
+          } else {
+            'available=yes' | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          }
+      - name: Build the OpenDPlay player
+        shell: bash
+        run: gcc -std=c11 -O2 -static -Wall -Wextra -Werror -Iinclude tests/microsoft/odp_actor.c -lws2_32 -lole32 -o "$RUNNER_TEMP/actors/odp_actor.exe"
+      - name: Crash, return, pause and join with Microsoft DirectPlay in the session
+        if: steps.legacy.outputs.available == 'yes'
+        shell: pwsh
+        run: tests/microsoft/run.ps1 -Actors "$env:RUNNER_TEMP/actors"
