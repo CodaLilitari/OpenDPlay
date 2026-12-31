@@ -322,6 +322,12 @@ static int is_remote(odp_context* s, const tDpPlayer* p)
     return is_machine(p) && p->owner != s->systemId;
 }
 
+// A host can have several players of its own.
+static int is_own(const odp_context* s, const tDpPlayer* p)
+{
+    return p && p->player.id && p->owner == s->systemId && !is_machine(p);
+}
+
 static int num_players(odp_context* s)
 {
     int count = 0;
@@ -1507,12 +1513,52 @@ int odp_is_previous_player(const odp_context* s, uint32_t id)
     return 0;
 }
 
+int odp_add_player(odp_context* s, const uint16_t* name, uint32_t* id)
+{
+    tDpPlayer own = {0};
+    if (!s || !name || !id || !copy_name(own.player.name, name)) return ODP_E_ARGUMENT;
+    if (!s->bHost || !s->bJoined) return ODP_E_STATE;
+    if ((unsigned)num_players(s) >= s->session.max_players) return ODP_E_FULL;
+    tDpPlayer* slot = lookup(s, 0);
+    if (!slot) return ODP_E_FULL;
+    own.player.id = next_id(s);
+    own.owner = s->systemId;
+    own.address = s->local;
+    *slot = own;
+    // Machines which still wait for the roster find the new player in it.
+    for (int i = 0; i < DP_RECORDS; ++i)
+    {
+        const tDpPlayer* p = &s->players[i];
+        if (is_remote(s, p) && p->address.udp && !p->waiting && !p->bRoster)
+            announce(s, p->address, DP_CREATE, slot);
+    }
+    *id = own.player.id;
+    return ODP_OK;
+}
+
+int odp_remove_player(odp_context* s, uint32_t id)
+{
+    if (!s || !id) return ODP_E_ARGUMENT;
+    if (!s->bHost || !s->bJoined || id == s->playerId) return ODP_E_STATE;
+    tDpPlayer* own = lookup(s, id);
+    if (!is_own(s, own)) return ODP_E_NO_PLAYER;
+    relay_delete(s, s->systemId, id, 0);
+    memset(own, 0, sizeof(*own));
+    return ODP_OK;
+}
+
 int odp_send(odp_context* s, uint32_t to, const void* data, size_t size)
+{
+    return odp_send_from(s, s ? s->playerId : 0, to, data, size);
+}
+
+int odp_send_from(odp_context* s, uint32_t sender, uint32_t to, const void* data, size_t size)
 {
     if (!s || !data || !size || size > ODP_MAX_DATA) return ODP_E_ARGUMENT;
     if (!s->bJoined || s->bLost) return ODP_E_STATE;
+    if (!sender || !is_own(s, lookup(s, sender))) return ODP_E_NO_PLAYER;
     uint8_t packet[8 + ODP_MAX_DATA];
-    put32(packet, s->playerId);
+    put32(packet, sender);
     put32(packet + 4, to);
     memcpy(packet + 8, data, size);
     if (to)
@@ -1549,7 +1595,7 @@ odp_event_kind odp_poll(odp_context* s, odp_event* event)
     if (!s || !event || !s->bJoined) return ODP_IDLE;
     pump(s);
     event->size = 0;
-    event->player = 0;
+    event->player = event->recipient = 0;
     if (s->pendingCount)
     {
         odp_event_kind kind = s->pending[0].kind;
@@ -1581,13 +1627,14 @@ odp_event_kind odp_poll(odp_context* s, odp_event* event)
         }
         uint32_t id = get32(data);
         uint32_t to = get32(data + 4);
-        if (!id || (to && to != s->playerId)) continue;
+        if (!id || (to && !is_own(s, lookup(s, to)))) continue;
         tDpPlayer* p = lookup(s, id);
         if (!p || is_machine(p) || p->owner == s->systemId) continue;
         tDpPlayer* peer = lookup(s, p->owner);
         if (!from_peer(peer, from)) continue;
         heard(peer);
         event->player = id;
+        event->recipient = to;
         event->size = n - 8;
         memcpy(event->data, data + 8, event->size);
         return ODP_DATA;
@@ -1606,9 +1653,10 @@ void odp_close(odp_context* s)
         {
             tDpPlayer* peer = &s->players[i];
             if (!is_remote(s, peer) || !peer->address.udp || peer->waiting) continue;
-            if (s->playerId)
+            for (int j = 0; j < DP_RECORDS; ++j)
             {
-                put32(packet + 32, s->playerId);
+                if (!is_own(s, &s->players[j])) continue;
+                put32(packet + 32, s->players[j].player.id);
                 control(s, peer->address, DP_DELETE, packet, sizeof(packet));
             }
             put32(packet + 32, s->systemId);

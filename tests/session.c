@@ -185,6 +185,120 @@ static void simultaneous_joins(void)
 }
 
 
+/* One machine hosts for itself and for people who come another way. */
+static uint32_t join_quietly(odp_context* host, odp_context* other, odp_context* c)
+{
+    odp_session entry;
+    odp_event e;
+    uint32_t id = 0, start = tick();
+    int found = 0, joined = 0, met = !other, status = ODP_PENDING;
+    while (status == ODP_PENDING || !joined || !met)
+    {
+        if (odp_poll(host, &e) == ODP_PLAYER_JOINED) joined = 1;
+        if (other && odp_poll(other, &e) == ODP_PLAYER_JOINED) met = 1;
+        if (!found)
+        {
+            found = odp_find(c, "127.0.0.1", game.application, &entry);
+            CHECK(found >= 0);
+            if (found) CHECK(odp_join_start(c, entry.instance, NULL, guest) == ODP_OK);
+        }
+        else if (status == ODP_PENDING) status = odp_join_poll(c, &id);
+        else CHECK(odp_poll(c, &e) == ODP_IDLE);
+        CHECK(status >= 0 && tick() - start < 10000);
+        pause_briefly();
+    }
+    return id;
+}
+
+static int knows(odp_context* c, uint32_t id)
+{
+    odp_player list[ODP_MAX_PLAYERS];
+    size_t n = odp_players(c, list, ODP_MAX_PLAYERS);
+    for (size_t i = 0; i < n; ++i)
+        if (list[i].id == id) return 1;
+    return 0;
+}
+
+static void hear(odp_context* c, uint32_t from, uint32_t to, const char* text)
+{
+    uint32_t start = tick();
+    odp_event e;
+    odp_event_kind kind;
+    while ((kind = odp_poll(c, &e)) == ODP_IDLE)
+    {
+        CHECK(tick() - start < 2000);
+        pause_briefly();
+    }
+    CHECK(kind == ODP_DATA && e.player == from && e.recipient == to);
+    CHECK(e.size == strlen(text) && !memcmp(e.data, text, e.size));
+}
+
+static void several_own_players(void)
+{
+    odp_session roomy = game;
+    odp_context *host = odp_create(), *one = odp_create(), *two = odp_create(), *stranger = odp_create();
+    uint32_t h, a, b, c, d, id, first, second;
+    odp_event e;
+    CHECK(host && one && two && stranger);
+    roomy.max_players = 8;
+    CHECK(odp_add_player(host, name, &a) == ODP_E_STATE);
+    CHECK(odp_host(host, &roomy, NULL, name, &h) == ODP_OK);
+    CHECK(odp_add_player(host, name, &a) == ODP_OK && odp_add_player(host, name, &b) == ODP_OK);
+    CHECK(h != a && a != b && odp_players(host, NULL, 0) == 3);
+
+    /* A newcomer finds them in the roster. One who is there hears about it. */
+    first = join_quietly(host, NULL, one);
+    CHECK(odp_players(one, NULL, 0) == 4 && knows(one, h) && knows(one, a) && knows(one, b));
+    CHECK(odp_add_player(one, name, &id) == ODP_E_STATE && odp_remove_player(one, a) == ODP_E_STATE);
+    CHECK(odp_add_player(host, name, &c) == ODP_OK);
+    expect(one, ODP_PLAYER_JOINED, c, NULL, 0);
+
+    /* Messages name both ends. A broadcast arrives once. */
+    CHECK(odp_send(one, a, "to a", 4) == ODP_OK);
+    hear(host, first, a, "to a");
+    CHECK(odp_send(one, h, "to host", 7) == ODP_OK);
+    hear(host, first, h, "to host");
+    CHECK(odp_send(one, ODP_ALL_PLAYERS, "to all", 6) == ODP_OK);
+    hear(host, first, ODP_ALL_PLAYERS, "to all");
+    for (int i = 0; i < 50; ++i, pause_briefly()) CHECK(odp_poll(host, &e) == ODP_IDLE);
+    CHECK(odp_send_from(host, b, first, "from b", 6) == ODP_OK);
+    hear(one, b, first, "from b");
+    CHECK(odp_send_from(host, c, ODP_ALL_PLAYERS, "from c", 6) == ODP_OK);
+    hear(one, c, ODP_ALL_PLAYERS, "from c");
+    CHECK(odp_send_from(host, first, ODP_ALL_PLAYERS, "x", 1) == ODP_E_NO_PLAYER);
+    CHECK(odp_send_from(host, a, b, "x", 1) == ODP_E_NO_PLAYER);
+
+    /* One leaves, and a new one never takes its number. */
+    CHECK(odp_remove_player(host, h) == ODP_E_STATE && odp_remove_player(host, first) == ODP_E_NO_PLAYER);
+    CHECK(odp_remove_player(host, a) == ODP_OK && odp_remove_player(host, a) == ODP_E_NO_PLAYER);
+    expect(one, ODP_PLAYER_LEFT, a, NULL, 0);
+    CHECK(odp_send(one, a, "x", 1) == ODP_E_NO_PLAYER);
+    CHECK(odp_add_player(host, name, &d) == ODP_OK && d != a);
+    expect(one, ODP_PLAYER_JOINED, d, NULL, 0);
+
+    second = join_quietly(host, one, two);
+    CHECK(odp_players(two, NULL, 0) == 6 && !knows(two, a) && knows(two, b) && knows(two, d));
+    CHECK(odp_send(two, d, "to d", 4) == ODP_OK);
+    hear(host, second, d, "to d");
+
+    /* They count towards the limit of the session. */
+    CHECK(odp_add_player(host, name, &id) == ODP_OK && odp_add_player(host, name, &id) == ODP_OK);
+    CHECK(odp_add_player(host, name, &id) == ODP_E_FULL);
+
+    /* All of them go with their host. */
+    odp_close(host);
+    uint32_t start = tick();
+    while (odp_players(one, NULL, 0) != 2)
+    {
+        odp_poll(one, &e);
+        CHECK(tick() - start < 2000);
+        pause_briefly();
+    }
+    odp_close(stranger);
+    odp_close(two);
+    odp_close(one);
+}
+
 int main(void)
 {
     odp_context* host = odp_create();
@@ -263,6 +377,7 @@ int main(void)
     odp_close(b);
     odp_close(NULL);
     simultaneous_joins();
+    several_own_players();
     puts("Passed discovery, passwords, concurrent joins, capacity, directed and broadcast data, leave/rejoin and host loss.");
     return 0;
 }

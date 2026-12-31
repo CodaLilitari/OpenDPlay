@@ -42,7 +42,7 @@ Set `CMAKE_PREFIX_PATH` to the installed prefix or `OpenDPlay_DIR` to the direct
 
 See [the public interface](include/opendplay.h) and [the complete native example](examples/peer.c).
 
-- Allocate a context with `odp_create` for each local player. Keep calls for a context on one thread.
+- Allocate a context with `odp_create` for each machine that takes part. Keep calls for a context on one thread.
 - Host with `odp_host` or poll `odp_find` using a numeric IPv4 address and the application's 16 GUID bytes in Windows memory order. Strings are zero-terminated UTF-16 code units. The host generates the instance GUID.
 - After discovery, pass the selected instance to `odp_join_start`. On success, call `odp_join_poll` until it returns `ODP_OK` or a negative error. `odp_join` is a blocking convenience function for applications that can wait up to five seconds.
 - Read the initial roster with `odp_players`. Drain `odp_poll` until `ODP_IDLE` each frame, even during quiet periods. This services incoming requests and keepalives. There is no worker thread.
@@ -50,6 +50,7 @@ See [the public interface](include/opendplay.h) and [the complete native example
 - `ODP_SESSION_LOST` ends the session for this player. The host left, was silent for a minute, or has dropped this player in the meantime.
 - Send an unreliable datagram with `odp_send`, addressed to a player ID or `ODP_ALL_PLAYERS`. Broadcasts exclude the sender. Player IDs are opaque 32-bit values. Use the roster to map IDs to application slots.
 - Use `odp_is_previous_player` when the game's own player list lags behind DirectPlay. It recognizes a previous occupant of our endpoint in the initial roster and a peer replaced by a host introduction at the same IP and TCP port. It remembers up to `ODP_MAX_PLAYERS` superseded application IDs. A matching name, a shared IP or an unknown ID alone does not establish a departure.
+- A host can have more players of its own, for example to stand in for people who reach the game over another transport. `odp_add_player` and `odp_remove_player` change them while the session runs, and `odp_send_from` sends as one of them. An event's `recipient` says which of our players a message is for. Guests send a broadcast only once to the host's machine, and it then has `ODP_ALL_PLAYERS` as its recipient.
 - Release each context with `odp_close`, including after a failed or cancelled join. Start a fresh context for the next session.
 
 ## Compatibility and limits
@@ -59,7 +60,7 @@ The first target is a small, trusted IPv4 LAN. OpenDPlay uses UDP 47624 for dire
 | Implemented | Scope |
 | --- | --- |
 | Sessions | One application GUID and listing at a given host, session name, four user fields, optional password and capacity checks |
-| Membership | One local player per context, up to 32 players, initial roster, late join, leave, rejoin, crash and return, and loss of host |
+| Membership | One player for a guest, any number for the host, up to 32 in all, initial roster, late join, leave, rejoin, crash and return, and loss of host |
 | Traffic | IPv4 TCP management, peer UDP datagrams up to 4096 bytes, directed and broadcast delivery |
 | Providers | DirectX 5 wire version 7 and later DirectPlay wire version 14 in the peer mode tested here |
 
@@ -73,7 +74,7 @@ There is no general COM replacement, DLL installation, lobby launching, IPX, Dir
 
 ## How this was checked
 
-- [Session tests](tests/session.c) run separate contexts over loopback, including a wrong password, a full or closed session, concurrent joiners, a late peer talking directly to another guest, departure, rejoin and loss of host.
+- [Session tests](tests/session.c) run separate contexts over loopback, including a wrong password, a full or closed session, concurrent joiners, a late peer talking directly to another guest, a host with several players of its own, departure, rejoin and loss of host.
 - [CD recovery checks](docs/CD_RECOVERY.md) cover the original and patched games using Microsoft's DirectX 5 provider under Wine, including two guests restarting together, the retail host's old score slots, and level loading. The earlier native Windows games are recorded separately.
 - [Recovery tests](tests/recovery.c) end a guest the way a crash does and bring it back on either the same port or a new one. They also queue a complete DX5 request after its sender closes the stream. They admit others past dead, busy and hesitant guests, cut one off while somebody joins, let several join at once and leave during a join, and fill a session up. A newcomer who stops polling as soon as it has joined must be known to the others. On Windows they check that a crashed player does not hide what the others send.
 - [Random sessions](tests/random.c) let up to seven peers join, leave, crash, pause and lose their network in any order. Afterwards all who are left must list the same players. In half of the sessions connections take a few frames, as between two real machines. A failure prints the seed which repeats it. This runs on simulated time on Linux.
