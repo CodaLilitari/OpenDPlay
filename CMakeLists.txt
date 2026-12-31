@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(OpenDPlay VERSION 0.1.1 LANGUAGES C)
+project(OpenDPlay VERSION 0.1.2 LANGUAGES C)
 
 add_library(opendplay STATIC src/opendplay.c)
 add_library(OpenDPlay::opendplay ALIAS opendplay)

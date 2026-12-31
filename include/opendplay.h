@@ -61,12 +61,13 @@ typedef enum odp_event_kind
 typedef struct odp_event
 {
     uint32_t player;
+    uint32_t recipient; /* one of our own players, or ODP_ALL_PLAYERS */
     size_t size;
     uint8_t data[ODP_MAX_DATA];
 } odp_event;
 
-/* One single-threaded context per local player. No worker thread or shared
- * state. Close after use or a failed join. All strings are NUL-terminated
+/* One single-threaded context per machine in a session. No worker thread or
+ * shared state. Close after use or a failed join. All strings are NUL-terminated
  * UTF-16 in host byte order. Player names and passwords hold up to 31 units. */
 odp_context* odp_create(void);
 void odp_close(odp_context* ctx);
@@ -107,6 +108,17 @@ int odp_is_previous_player(const odp_context* ctx, uint32_t id);
 
 /* Unreliable peer datagrams. ODP_ALL_PLAYERS excludes the sender. */
 int odp_send(odp_context* ctx, uint32_t to, const void* data, size_t size);
+
+/* A host can have more players of its own, for example to stand in for people
+ * who reach the game over another transport. They share its sockets. Guests
+ * send each broadcast only once to the host's machine. The session's
+ * max_players includes them. The player made by odp_host cannot be removed.
+ * Our own additions and removals cause no events. */
+int odp_add_player(odp_context* ctx, const uint16_t* name, uint32_t* id);
+int odp_remove_player(odp_context* ctx, uint32_t id);
+
+/* Like odp_send, from one of our own players. */
+int odp_send_from(odp_context* ctx, uint32_t sender, uint32_t to, const void* data, size_t size);
 
 /* Call regularly even when not sending. Drain until ODP_IDLE. The initial
  * roster is available via odp_players immediately after a successful join. */
